@@ -18,6 +18,7 @@ final class HandTracker {
     private struct Hand {
         var positions: [SIMD3<Float>]       // the 21 Vision points, world space
         var joints: [AlvrPose]              // 26 OpenXR joints
+        var depth: Float                    // smoothed distance from the camera, m
         var time: Double
     }
 
@@ -35,7 +36,10 @@ final class HandTracker {
 
     /// Keep a hand this long after it was last seen, so one missed frame doesn't
     /// make it blink.
-    private static let holdSeconds = 0.3
+    private static let holdSeconds = 0.6
+    /// A hand found this close to where one was just seen is that same hand, even
+    /// if Vision now calls it the other one.
+    private static let sameHandMeters: Float = 0.15
 
     private static let names: [VNHumanHandPoseObservation.JointName] = [
         .wrist,
@@ -106,36 +110,65 @@ final class HandTracker {
             }
             guard pixels.count == HandTracker.names.count, confident >= 14 else { continue }
 
-            var depth = Float.greatestFiniteMagnitude
+            var measured = Float.greatestFiniteMagnitude
             for (a, b, meters) in HandTracker.spans {
                 let length = simd_length(pixels[a] - pixels[b])
-                if length > 1 { depth = min(depth, meters * fx / length) }
+                if length > 1 { measured = min(measured, meters * fx / length) }
             }
-            guard depth > 0.1, depth < 1.2 else { continue }
+            guard measured > 0.1, measured < 1.2 else { continue }
 
-            var positions = pixels.map { p -> SIMD3<Float> in
+            // A point of the image at a distance from the camera, in world space.
+            func world(_ p: SIMD2<Float>, _ depth: Float) -> SIMD3<Float> {
                 // ARKit camera axes: x right, y up, looking along -z.
                 let c = SIMD4<Float>((p.x - cx) / fx * depth, -(p.y - cy) / fy * depth, -depth, 1)
                 let w = cameraToWorld * c
                 return SIMD3(w.x, w.y, w.z)
             }
 
-            let side: Int
+            var side: Int
             switch observation.chirality {
             case .left: side = 0
             case .right: side = 1
-            default: continue
+            default: side = -1
             }
-            if seen[side] { continue }
-            seen[side] = true
-
             let now = CACurrentMediaTime()
             lock.lock()
-            // Light smoothing against jitter.
-            if let old = hands[side], now - old.time < HandTracker.holdSeconds {
-                for i in positions.indices { positions[i] = simd_mix(old.positions[i], positions[i], SIMD3(repeating: 0.6)) }
+            let previous = hands.map { hand -> Hand? in
+                guard let hand, now - hand.time < HandTracker.holdSeconds else { return nil }
+                return hand
             }
-            hands[side] = Hand(positions: positions, joints: HandTracker.skeleton(positions, left: side == 0), time: now)
+            lock.unlock()
+            // Keep following the same hand: the nearest one seen just before wins
+            // over Vision's left/right guess.
+            let wrist = world(pixels[0], measured)
+            var nearest = HandTracker.sameHandMeters
+            for i in 0..<2 where !seen[i] {
+                guard let old = previous[i] else { continue }
+                let distance = simd_length(old.positions[0] - wrist)
+                if distance < nearest { nearest = distance; side = i }
+            }
+            if side < 0 || seen[side] { continue }
+            seen[side] = true
+
+            // The distance is by far the noisiest part, so it is smoothed harder.
+            let old = previous[side]
+            let depth = old.map { $0.depth + 0.2 * (measured - $0.depth) } ?? measured
+            var positions = pixels.map { world($0, depth) }
+            // Smoothing that adapts to speed (as in the "1 euro" filter): steady
+            // when the point is still, quick to follow when it moves.
+            if let old {
+                let dt = Float(max(now - old.time, 0.001))
+                for i in positions.indices {
+                    let speed = simd_length(positions[i] - old.positions[i]) / dt
+                    let cutoff = 1.0 + 6.0 * speed                  // Hz
+                    let alpha = 1 / (1 + 1 / (2 * Float.pi * cutoff * dt))
+                    positions[i] = simd_mix(old.positions[i], positions[i], SIMD3(repeating: alpha))
+                }
+            }
+            let hand = Hand(positions: positions, joints: HandTracker.skeleton(positions, left: side == 0),
+                            depth: depth, time: now)
+            lock.lock()
+            hands[side] = hand
             lock.unlock()
         }
     }
