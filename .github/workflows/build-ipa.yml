@@ -8,7 +8,11 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
       run:
@@ -43,5 +47,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ALVRClient-ipa
+          name: ALVRClient-ipa-${{ matrix.runner }}
           path: phone/ios/app/ALVRClient.ipa
