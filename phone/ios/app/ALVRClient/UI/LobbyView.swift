@@ -32,6 +32,8 @@ struct VRSettings {
     var occlusion: Float = 1           // real things in front hide virtual content: 0 off, 1 people & hands (sharp), 2 LiDAR (everything, fuzzy)
     var handDistanceM: Float = 0.7     // stream only (no virtual depth): real things closer than this cut through
 
+    var handTracking: Float = 1        // 1: find hands with the camera and send them to SteamVR
+
     var displayHz: Int { highRefresh > 0.5 ? 120 : 60 }
 
     static let screenWidthMm: Float = 144.8   // iPhone 16 Pro: 2622 x 1206 px at 460 ppi
@@ -39,9 +41,9 @@ struct VRSettings {
     static var current = VRSettings.load()
 
     private static let keys = ["k1", "k2", "ipdMm", "screenToLensMm", "lensYOffsetMm", "fovLimitDeg", "eyeHeightM", "latencyMs", "reprojection", "highRefresh",
-                               "prediction", "passthrough", "keyMode", "keyTolerance", "lidarDepth", "occlusion", "handDistanceM"]
+                               "prediction", "passthrough", "keyMode", "keyTolerance", "lidarDepth", "occlusion", "handDistanceM", "handTracking"]
     private static let paths: [WritableKeyPath<VRSettings, Float>] = [\.k1, \.k2, \.ipdMm, \.screenToLensMm, \.lensYOffsetMm, \.fovLimitDeg, \.eyeHeightM, \.latencyMs, \.reprojection, \.highRefresh,
-                                                                      \.prediction, \.passthrough, \.keyMode, \.keyTolerance, \.lidarDepth, \.occlusion, \.handDistanceM]
+                                                                      \.prediction, \.passthrough, \.keyMode, \.keyTolerance, \.lidarDepth, \.occlusion, \.handDistanceM, \.handTracking]
 
     /// Bump when the lens defaults change for new lenses: phones that saved the old
     /// lens settings start from the new defaults once (the other settings are kept).
@@ -256,6 +258,7 @@ struct LobbyView: View {
                 Toggle("Reprojection", isOn: Binding(get: { vr.reprojection > 0.5 }, set: { vr.reprojection = $0 ? 1 : 0 }))
                 Toggle("Head prediction (off: current pose)", isOn: Binding(get: { vr.prediction > 0.5 }, set: { vr.prediction = $0 ? 1 : 0 }))
                 Toggle("120 Hz display (off: 60 Hz, cooler)", isOn: Binding(get: { vr.highRefresh > 0.5 }, set: { vr.highRefresh = $0 ? 1 : 0 }))
+                Toggle("Hand tracking (camera)", isOn: Binding(get: { vr.handTracking > 0.5 }, set: { vr.handTracking = $0 ? 1 : 0 }))
                 SettingSlider(title: "Test mode: simulated latency (ms)", value: $vr.latencyMs, range: 0...200, step: 10, format: "%.0f")
             }
 

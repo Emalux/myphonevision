@@ -255,7 +255,10 @@ class EventHandler: ObservableObject {
             linear_velocity: (0, 0, 0),
             angular_velocity: (0, 0, 0))
         // The target time doubles as the poll timestamp: frames come back tagged with it.
-        alvr_send_tracking(targetNs, &motion, 1, nil, nil)
+        // Hand skeletons (left, right), if the camera sees them. No controller pose
+        // is sent for the hands: the server then drives them from the skeletons.
+        let hands = settings.handTracking > 0.5 ? HandTracker.shared.skeletons() : [nil, nil]
+        sendTracking(targetNs, &motion, hands)
         recordSentPose(SentPose(sendNs: Clock.nowNs(), targetNs: targetNs, orientation: motion.pose.orientation))
         Renderer.shared?.lastRequestedTimestamp = targetNs
 
@@ -264,6 +267,27 @@ class EventHandler: ObservableObject {
             lastBatteryStateUpdateTime = Int64.getCurrentMillis()
             UIDevice.current.isBatteryMonitoringEnabled = true
             alvr_send_battery(MetalView.Coordinator.deviceIdHead, UIDevice.current.batteryLevel, UIDevice.current.batteryState == .charging)
+        }
+    }
+
+    private func sendTracking(_ targetNs: UInt64, _ motion: inout AlvrDeviceMotion, _ hands: [[AlvrPose]?]) {
+        guard hands.contains(where: { $0 != nil }) else {
+            alvr_send_tracking(targetNs, &motion, 1, nil, nil)
+            return
+        }
+        // Both skeletons in one buffer so the two pointers stay valid during the call.
+        let identity = AlvrPose(orientation: AlvrQuat(x: 0, y: 0, z: 0, w: 1), position: (0, 0, 0))
+        var joints = [AlvrPose](repeating: identity, count: 52)
+        for side in 0..<2 {
+            if let hand = hands[side] { joints.replaceSubrange(side * 26 ..< side * 26 + 26, with: hand) }
+        }
+        joints.withUnsafeBufferPointer { buffer in
+            var pointers: [UnsafePointer<AlvrPose>?] = (0..<2).map { side in
+                hands[side] == nil ? nil : buffer.baseAddress! + side * 26
+            }
+            pointers.withUnsafeMutableBufferPointer { p in
+                alvr_send_tracking(targetNs, &motion, 1, p.baseAddress, nil)
+            }
         }
     }
 
