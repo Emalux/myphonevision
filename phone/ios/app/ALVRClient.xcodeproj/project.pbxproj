@@ -16,6 +16,7 @@
 		5A9CDC9A2B8FE9D0008CEE3C /* Binding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9CDC992B8FE9D0008CEE3C /* Binding.swift */; };
 		5AD6913D2B87B709002FB88C /* WorldTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD6913C2B87B709002FB88C /* WorldTracker.swift */; };
 		AA11BB22CC33DD44EE550001 /* HandTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550002 /* HandTracker.swift */; };
+		AA11BB22CC33DD44EE550003 /* ControllerTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550004 /* ControllerTracker.swift */; };
 		5AD6913F2B87BFF0002FB88C /* Main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD6913E2B87BFF0002FB88C /* Main.swift */; };
 		5AD9D1942B889DC500FA24CE /* Int64.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD9D1932B889DC500FA24CE /* Int64.swift */; };
 		C588CC212B6BC7B200D00DF0 /* ALVRClientCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = C588CC1F2B6BC7AA00D00DF0 /* ALVRClientCore.xcframework */; };
@@ -52,6 +53,7 @@
 		5AB8A52F2B861F9600C343FE /* ALVRClient.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ALVRClient.entitlements; sourceTree = "<group>"; };
 		5AD6913C2B87B709002FB88C /* WorldTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldTracker.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550002 /* HandTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandTracker.swift; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550004 /* ControllerTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControllerTracker.swift; sourceTree = "<group>"; };
 		5AD6913E2B87BFF0002FB88C /* Main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Main.swift; sourceTree = "<group>"; };
 		5AD9D1932B889DC500FA24CE /* Int64.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Int64.swift; sourceTree = "<group>"; };
 		C588CC1F2B6BC7AA00D00DF0 /* ALVRClientCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ALVRClientCore.xcframework; sourceTree = SOURCE_ROOT; };
@@ -126,6 +128,7 @@
 				5A945A8A2B88A12100CA1254 /* Renderer.swift */,
 				5AD6913C2B87B709002FB88C /* WorldTracker.swift */,
 				AA11BB22CC33DD44EE550002 /* HandTracker.swift */,
+				AA11BB22CC33DD44EE550004 /* ControllerTracker.swift */,
 				D61E6FDF2B71CE080076031A /* VideoHandler.swift */,
 				5A8969692B8D3EAA00C813EF /* EventHandler.swift */,
 				5A89696B2B8D41C500C813EF /* EventHandlerDelegate.swift */,
@@ -240,6 +243,7 @@
 				5AD9D1942B889DC500FA24CE /* Int64.swift in Sources */,
 				5AD6913D2B87B709002FB88C /* WorldTracker.swift in Sources */,
 				AA11BB22CC33DD44EE550001 /* HandTracker.swift in Sources */,
+				AA11BB22CC33DD44EE550003 /* ControllerTracker.swift in Sources */,
 				5A9CDC9A2B8FE9D0008CEE3C /* Binding.swift in Sources */,
 				5A2987952B8BF63B00220A7D /* CMQuaternion.swift in Sources */,
 				D61E6FE02B71CE080076031A /* VideoHandler.swift in Sources */,

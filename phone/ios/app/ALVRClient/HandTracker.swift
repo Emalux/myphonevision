@@ -12,6 +12,38 @@
 import ARKit
 import Vision
 
+/// A "1 euro" filter for a point: steady when still, quick when moving. It also
+/// keeps a filtered velocity, used to predict where the point will be.
+struct OneEuro3 {
+    private(set) var value = SIMD3<Float>(repeating: 0)
+    private(set) var velocity = SIMD3<Float>(repeating: 0)
+    private var time = 0.0
+    private var started = false
+
+    static func alpha(_ cutoff: Float, _ dt: Float) -> Float {
+        return 1 / (1 + 1 / (2 * Float.pi * cutoff * dt))
+    }
+
+    mutating func update(_ x: SIMD3<Float>, at t: Double, minCutoff: Float, beta: Float) {
+        guard started, t > time, t - time < 0.5 else {
+            value = x; velocity = SIMD3(repeating: 0); time = t; started = true
+            return
+        }
+        let dt = Float(t - time)
+        velocity += ((x - value) / dt - velocity) * OneEuro3.alpha(2.0, dt)
+        value += (x - value) * OneEuro3.alpha(minCutoff + beta * simd_length(velocity), dt)
+        time = t
+    }
+
+    /// How far the point is expected to move in `ahead` seconds. Slow movement is
+    /// mostly noise, so it isn't extrapolated.
+    func displacement(ahead: Float) -> SIMD3<Float> {
+        let speed = simd_length(velocity)
+        let trust = min(max((speed - 0.05) / 0.2, 0), 1)
+        return velocity * (ahead * trust)
+    }
+}
+
 final class HandTracker {
     static let shared = HandTracker()
 
@@ -19,7 +51,10 @@ final class HandTracker {
         var positions: [SIMD3<Float>]       // the 21 Vision points, world space
         var joints: [AlvrPose]              // 26 OpenXR joints
         var depth: Float                    // smoothed distance from the camera, m
-        var time: Double
+        var time: Double                    // when the camera frame was captured
+        var wrist: OneEuro3                 // wrist position and velocity
+        var fingers: [OneEuro3]             // the 21 points relative to the wrist
+        var depths: [Float]                 // last measured distances, for a median
     }
 
     private let queue = DispatchQueue(label: "Hand tracking", qos: .userInitiated)
@@ -27,6 +62,16 @@ final class HandTracker {
     private var busy = false
     private var lastSubmit = 0.0
     private var hands: [Hand?] = [nil, nil]   // left, right
+    private var rejected = [0, 0]             // jumps ignored in a row
+    private var processMs = 0.0
+    private var processedAt: [Double] = []
+
+    /// For the Experimental tab.
+    struct Stats {
+        var fps: Int
+        var processMs: Double
+        var distance: [Float?]              // left, right
+    }
 
     private let request: VNDetectHumanHandPoseRequest = {
         let r = VNDetectHumanHandPoseRequest()
@@ -55,20 +100,57 @@ final class HandTracker {
     /// the four is the best one.
     private static let spans: [(Int, Int, Float)] = [(0, 5, 0.090), (0, 9, 0.088), (0, 17, 0.080), (5, 17, 0.063)]
 
-    /// Current skeletons (left, right); nil for a hand that isn't visible.
+    /// Seconds to extrapolate a hand: the age of its camera frame plus the
+    /// user's extra prediction, at most 150 ms.
+    private static func ahead(_ hand: Hand, _ now: Double) -> Float {
+        let extra = Double(VRSettings.current.handPredictionMs) / 1000
+        if extra <= 0 { return 0 }
+        return Float(min(max(now - hand.time + extra, 0), 0.15))
+    }
+
+    /// Current skeletons (left, right), moved to where the hands are expected to
+    /// be; nil for a hand that isn't visible.
     func skeletons() -> [[AlvrPose]?] {
         lock.lock()
         defer { lock.unlock() }
         let now = CACurrentMediaTime()
         return hands.map { hand in
             guard let hand, now - hand.time < HandTracker.holdSeconds else { return nil }
-            return hand.joints
+            let d = hand.wrist.displacement(ahead: HandTracker.ahead(hand, now))
+            return hand.joints.map { joint in
+                var out = joint
+                out.position = (joint.position.0 + d.x, joint.position.1 + d.y, joint.position.2 + d.z)
+                return out
+            }
         }
+    }
+
+    /// The 21 points of each visible hand (predicted), for drawing in test mode.
+    func points() -> [[SIMD3<Float>]?] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        return hands.map { hand in
+            guard let hand, now - hand.time < HandTracker.holdSeconds else { return nil }
+            let d = hand.wrist.displacement(ahead: HandTracker.ahead(hand, now))
+            return hand.positions.map { $0 + d }
+        }
+    }
+
+    func stats() -> Stats {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        return Stats(fps: processedAt.filter { now - $0 < 1 }.count, processMs: processMs,
+                     distance: hands.map { hand in
+                         guard let hand, now - hand.time < HandTracker.holdSeconds else { return nil }
+                         return hand.depth
+                     })
     }
 
     /// Look for hands in a camera frame. At most ~30 times a second, and frames are
     /// skipped while the previous one is still being processed.
-    func submit(image: CVPixelBuffer, intrinsics: simd_float3x3, cameraToWorld: simd_float4x4, upsideDown: Bool) {
+    func submit(image: CVPixelBuffer, capturedAt: Double, intrinsics: simd_float3x3, cameraToWorld: simd_float4x4, upsideDown: Bool) {
         let now = CACurrentMediaTime()
         lock.lock()
         if busy || now - lastSubmit < 0.030 { lock.unlock(); return }
@@ -76,14 +158,18 @@ final class HandTracker {
         lastSubmit = now
         lock.unlock()
         queue.async { [self] in
-            process(image: image, intrinsics: intrinsics, cameraToWorld: cameraToWorld, upsideDown: upsideDown)
+            let start = CACurrentMediaTime()
+            process(image: image, capturedAt: capturedAt, intrinsics: intrinsics, cameraToWorld: cameraToWorld, upsideDown: upsideDown)
+            let end = CACurrentMediaTime()
             lock.lock()
+            processMs = (end - start) * 1000
+            processedAt = processedAt.filter { end - $0 < 1 } + [end]
             busy = false
             lock.unlock()
         }
     }
 
-    private func process(image: CVPixelBuffer, intrinsics: simd_float3x3, cameraToWorld: simd_float4x4, upsideDown: Bool) {
+    private func process(image: CVPixelBuffer, capturedAt: Double, intrinsics: simd_float3x3, cameraToWorld: simd_float4x4, upsideDown: Bool) {
         let handler = VNImageRequestHandler(cvPixelBuffer: image, orientation: upsideDown ? .down : .up)
         do {
             try handler.perform([request])
@@ -98,10 +184,12 @@ final class HandTracker {
         for observation in request.results ?? [] {
             guard let points = try? observation.recognizedPoints(.all) else { continue }
             var pixels: [SIMD2<Float>] = []
+            var sure: [Bool] = []
             var confident = 0
             for name in HandTracker.names {
                 guard let point = points[name], point.confidence > 0 else { break }
                 if point.confidence > 0.3 { confident += 1 }
+                sure.append(point.confidence > 0.3)
                 // Vision: 0...1 from the bottom left of the oriented image. Back to
                 // pixels of the camera image (from its top left).
                 var u = Float(point.location.x), v = 1 - Float(point.location.y)
@@ -115,6 +203,7 @@ final class HandTracker {
                 let length = simd_length(pixels[a] - pixels[b])
                 if length > 1 { measured = min(measured, meters * fx / length) }
             }
+            measured *= VRSettings.current.handScale      // the user's hand size calibration
             guard measured > 0.1, measured < 1.2 else { continue }
 
             // A point of the image at a distance from the camera, in world space.
@@ -131,7 +220,7 @@ final class HandTracker {
             case .right: side = 1
             default: side = -1
             }
-            let now = CACurrentMediaTime()
+            let now = capturedAt
             lock.lock()
             let previous = hands.map { hand -> Hand? in
                 guard let hand, now - hand.time < HandTracker.holdSeconds else { return nil }
@@ -150,23 +239,38 @@ final class HandTracker {
             if side < 0 || seen[side] { continue }
             seen[side] = true
 
-            // The distance is by far the noisiest part, so it is smoothed harder.
+            // The distance is by far the noisiest part: a median of the last few
+            // measurements drops spikes, then it is smoothed.
             let old = previous[side]
-            let depth = old.map { $0.depth + 0.2 * (measured - $0.depth) } ?? measured
-            var positions = pixels.map { world($0, depth) }
-            // Smoothing that adapts to speed (as in the "1 euro" filter): steady
-            // when the point is still, quick to follow when it moves.
-            if let old {
-                let dt = Float(max(now - old.time, 0.001))
-                for i in positions.indices {
-                    let speed = simd_length(positions[i] - old.positions[i]) / dt
-                    let cutoff = 1.0 + 6.0 * speed                  // Hz
-                    let alpha = 1 / (1 + 1 / (2 * Float.pi * cutoff * dt))
-                    positions[i] = simd_mix(old.positions[i], positions[i], SIMD3(repeating: alpha))
-                }
+            var depths = (old?.depths ?? []) + [measured]
+            if depths.count > 5 { depths.removeFirst(depths.count - 5) }
+            let median = depths.sorted()[depths.count / 2]
+            let smoothing = min(max(VRSettings.current.handSmoothing, 0), 1)
+            let depth = old.map { $0.depth + (0.5 - 0.38 * smoothing) * (median - $0.depth) } ?? measured
+            let raw = pixels.map { world($0, depth) }
+
+            // A hand can't move 5 m/s here: ignore one such jump, accept it if it stays.
+            if let old, now > old.time,
+               simd_length(raw[0] - old.positions[0]) / Float(now - old.time) > 5, rejected[side] < 2 {
+                rejected[side] += 1
+                continue
             }
+            rejected[side] = 0
+
+            // The wrist and the finger shape are filtered apart, so a moving hand
+            // doesn't stretch.
+            let minCutoff = 4 * pow(0.1, smoothing)         // Hz
+            var wristFilter = old?.wrist ?? OneEuro3()
+            wristFilter.update(raw[0], at: now, minCutoff: minCutoff, beta: 6)
+            var fingers = old?.fingers ?? Array(repeating: OneEuro3(), count: raw.count)
+            for i in raw.indices {
+                // A point Vision isn't sure of keeps its old place in the hand.
+                if old != nil && !sure[i] { continue }
+                fingers[i].update(raw[i] - raw[0], at: now, minCutoff: minCutoff, beta: 10)
+            }
+            let positions = raw.indices.map { wristFilter.value + fingers[$0].value }
             let hand = Hand(positions: positions, joints: HandTracker.skeleton(positions, left: side == 0),
-                            depth: depth, time: now)
+                            depth: depth, time: now, wrist: wristFilter, fingers: fingers, depths: depths)
             lock.lock()
             hands[side] = hand
             lock.unlock()

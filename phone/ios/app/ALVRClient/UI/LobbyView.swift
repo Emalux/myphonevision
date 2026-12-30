@@ -34,6 +34,23 @@ struct VRSettings {
 
     var handTracking: Float = 1        // 1: find hands with the camera and send them to SteamVR
 
+    // Experimental tab.
+    var showHands: Float = 1           // test mode: draw the tracked hands and controllers
+    var handPredictionMs: Float = 30   // extrapolate hands this far past "now"; 0: off
+    var handSmoothing: Float = 0.5     // 0 quick and shaky ... 1 steady and slower
+    var handScale: Float = 1           // distance calibration (bigger hands: above 1)
+    var ctrlTracker: Float = 0         // 1: send a paired game controller as a VR controller
+    var ctrlMode: Float = 0            // one controller: 0 right hand, 1 left hand, 2 split over both
+    var ctrlLevel: Float = 1           // 1: the accelerometer corrects the controller's tilt
+    var ballCm: Float = 4              // diameter of the colored ball on the controller
+    var ballTolerance: Float = 28      // how far from the chosen color still counts
+    var ballColorR: Float = 0          // index into ControllerTracker.colors; -1: captured
+    var ballColorL: Float = 1
+    var ballCbR: Float = 128           // captured chroma (used when the color is -1)
+    var ballCrR: Float = 128
+    var ballCbL: Float = 128
+    var ballCrL: Float = 128
+
     var displayHz: Int { highRefresh > 0.5 ? 120 : 60 }
 
     static let screenWidthMm: Float = 144.8   // iPhone 16 Pro: 2622 x 1206 px at 460 ppi
@@ -41,9 +58,13 @@ struct VRSettings {
     static var current = VRSettings.load()
 
     private static let keys = ["k1", "k2", "ipdMm", "screenToLensMm", "lensYOffsetMm", "fovLimitDeg", "eyeHeightM", "latencyMs", "reprojection", "highRefresh",
-                               "prediction", "passthrough", "keyMode", "keyTolerance", "lidarDepth", "occlusion", "handDistanceM", "handTracking"]
+                               "prediction", "passthrough", "keyMode", "keyTolerance", "lidarDepth", "occlusion", "handDistanceM", "handTracking",
+                               "showHands", "handPredictionMs", "handSmoothing", "handScale", "ctrlTracker", "ctrlMode", "ctrlLevel",
+                               "ballCm", "ballTolerance", "ballColorR", "ballColorL", "ballCbR", "ballCrR", "ballCbL", "ballCrL"]
     private static let paths: [WritableKeyPath<VRSettings, Float>] = [\.k1, \.k2, \.ipdMm, \.screenToLensMm, \.lensYOffsetMm, \.fovLimitDeg, \.eyeHeightM, \.latencyMs, \.reprojection, \.highRefresh,
-                                                                      \.prediction, \.passthrough, \.keyMode, \.keyTolerance, \.lidarDepth, \.occlusion, \.handDistanceM, \.handTracking]
+                                                                      \.prediction, \.passthrough, \.keyMode, \.keyTolerance, \.lidarDepth, \.occlusion, \.handDistanceM, \.handTracking,
+                                                                      \.showHands, \.handPredictionMs, \.handSmoothing, \.handScale, \.ctrlTracker, \.ctrlMode, \.ctrlLevel,
+                                                                      \.ballCm, \.ballTolerance, \.ballColorR, \.ballColorL, \.ballCbR, \.ballCrR, \.ballCbL, \.ballCrL]
 
     /// Bump when the lens defaults change for new lenses: phones that saved the old
     /// lens settings start from the new defaults once (the other settings are kept).
@@ -185,6 +206,25 @@ struct LobbyView: View {
                                                 (8, "Blue Grotto (cave waterfall)"), (9, "Valley of Desolation"), (10, "Night sky over the telescopes"), (11, "Apollo 11 cockpit (Smithsonian scan)")]
 
     var body: some View {
+        TabView {
+            mainList
+                .tabItem { Label("Main", systemImage: "play.circle") }
+            ExperimentalView(vr: $vr, startTestMode: startTestMode)
+                .tabItem { Label("Experimental", systemImage: "flask") }
+        }
+    }
+
+    private func startTestMode() {
+        UIApplication.shared.isIdleTimerDisabled = true
+        vr.save()
+        Renderer.shared?.saberMode = false
+        Renderer.shared?.testMode = true
+        EventHandler.shared.setWorldTrackingParams(isTrackOrientation: true, isTrackPosition: true)
+        isPresentedLobby.wrappedValue = false
+        isPresentedLobby.update()
+    }
+
+    private var mainList: some View {
         List {
             Section {
                 Button("Start") {
@@ -205,15 +245,7 @@ struct LobbyView: View {
                 Text("Connects to ALVR v21.0.0-dev14 on the laptop (the same server as the Pixel). Put the headset on facing forward; tap to recenter, hold 1 s to come back here.")
                     .fontWeight(.light)
 
-                Button("Test mode (no server)") {
-                    UIApplication.shared.isIdleTimerDisabled = true
-                    vr.save()
-                    Renderer.shared?.saberMode = false
-                    Renderer.shared?.testMode = true
-                    EventHandler.shared.setWorldTrackingParams(isTrackOrientation: true, isTrackPosition: true)
-                    isPresentedLobby.wrappedValue = false
-                    isPresentedLobby.update()
-                }
+                Button("Test mode (no server)") { startTestMode() }
 
                 Text("A test room through the lens pass, tracked by ARKit. Tap to recenter; hold 1 s to come back here.")
                     .fontWeight(.light)
@@ -313,5 +345,138 @@ struct LobbyView: View {
             let now = PhoneAddress.current()
             if now != addresses { addresses = now }
         }
+    }
+}
+
+/// Things still being tried out, in Portuguese. Changes apply and are saved at once.
+struct ExperimentalView: View {
+    @Binding var vr: VRSettings
+    let startTestMode: () -> Void
+
+    @State private var hands = HandTracker.shared.stats()
+    @State private var controllers = ControllerTracker.shared.status()
+    @State private var preview: CGImage?
+    private let refresh = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+
+    private var saved: Binding<VRSettings> {
+        Binding(get: { vr }, set: { vr = $0; $0.save() })
+    }
+
+    private func toggle(_ title: String, _ path: WritableKeyPath<VRSettings, Float>) -> some View {
+        Toggle(title, isOn: Binding(get: { vr[keyPath: path] > 0.5 },
+                                    set: { saved.wrappedValue[keyPath: path] = $0 ? 1 : 0 }))
+    }
+
+    private func slider(_ title: String, _ path: WritableKeyPath<VRSettings, Float>,
+                        _ range: ClosedRange<Float>, _ step: Float, _ format: String) -> some View {
+        SettingSlider(title: title,
+                      value: Binding(get: { vr[keyPath: path] }, set: { saved.wrappedValue[keyPath: path] = $0 }),
+                      range: range, step: step, format: format)
+    }
+
+    private func colorPicker(_ title: String, _ path: WritableKeyPath<VRSettings, Float>, side: Int) -> some View {
+        VStack(alignment: .leading) {
+            Picker(title, selection: Binding(get: { Int(vr[keyPath: path]) },
+                                             set: { saved.wrappedValue[keyPath: path] = Float($0) })) {
+                ForEach(ControllerTracker.colors.indices, id: \.self) { Text(ControllerTracker.colors[$0].name).tag($0) }
+                Text("Capturada pela câmera").tag(-1)
+            }
+            Button("Capturar a cor no centro da câmera") { ControllerTracker.shared.captureColor(side: side) }
+                .buttonStyle(.borderless)
+        }
+    }
+
+    private func meters(_ d: Float?) -> String {
+        guard let d else { return "não vista" }
+        return String(format: "%.2f m", d)
+    }
+
+    var body: some View {
+        List {
+            testSection
+            handsSection
+            controllerSection
+            ballSection
+        }
+        .onAppear {
+            ControllerTracker.shared.start()
+            ControllerTracker.shared.previewing = true
+        }
+        .onDisappear { ControllerTracker.shared.previewing = false }
+        .onReceive(refresh) { _ in update() }
+    }
+
+    private var testSection: some View {
+            Section("Testar") {
+                Button("Abrir o modo de teste") { startTestMode() }
+                toggle("Mostrar mãos e controles no modo de teste", \.showHands)
+                Text("Toque na tela para recentralizar; segure 1 s para voltar aqui.").fontWeight(.light)
+            }
+    }
+
+    private var handsSection: some View {
+            Section("Mãos") {
+                toggle("Rastrear mãos pela câmera", \.handTracking)
+                slider("Previsão (ms)", \.handPredictionMs, 0...100, 5, "%.0f")
+                slider("Estabilidade", \.handSmoothing, 0...1, 0.05, "%.2f")
+                slider("Calibrar distância", \.handScale, 0.7...1.4, 0.02, "%.2f")
+                ListItem(title: "Análises por segundo", content: "\(hands.fps)  (\(Int(hands.processMs)) ms cada)")
+                ListItem(title: "Mão esquerda", content: meters(hands.distance[0]))
+                ListItem(title: "Mão direita", content: meters(hands.distance[1]))
+                Text("Mais previsão: a mão atrasa menos, mas passa do ponto. Mais estabilidade: treme menos, mas responde mais devagar.")
+                    .fontWeight(.light)
+            }
+    }
+
+    private var controllerSection: some View {
+            Section("Rastreador de controle") {
+                toggle("Usar controle como controle de VR", \.ctrlTracker)
+                Picker("Um controle vale como", selection: Binding(get: { Int(vr.ctrlMode) },
+                                                                   set: { saved.wrappedValue.ctrlMode = Float($0) })) {
+                    Text("Mão direita").tag(0)
+                    Text("Mão esquerda").tag(1)
+                    Text("As duas (dividido)").tag(2)
+                }
+                ListItem(title: "Controles pareados", content: "\(controllers.connected)")
+                ListItem(title: "Bolinha esquerda", content: meters(controllers.distance[0]))
+                ListItem(title: "Bolinha direita", content: meters(controllers.distance[1]))
+                Button("Recentralizar controles (aponte para a frente)") {
+                    ControllerTracker.shared.recenter(toForward: false)
+                }
+                toggle("Nivelar com o acelerômetro", \.ctrlLevel)
+                Text("Pareie o DualShock 4 em Ajustes → Bluetooth (segure Share + PS). Prenda nele uma bolinha colorida (pingue-pongue serve) onde a câmera veja. Clicar no touchpad recentraliza. Sem a bolinha, a rotação e os botões funcionam e o controle fica parado à sua frente. Funciona com SteamVR através do ALVR.")
+                    .fontWeight(.light)
+            }
+    }
+
+    private var ballSection: some View {
+            Section("Bolinha") {
+                slider("Diâmetro (cm)", \.ballCm, 2...8, 0.5, "%.1f")
+                slider("Tolerância de cor", \.ballTolerance, 10...60, 2, "%.0f")
+                colorPicker("Cor direita", \.ballColorR, side: 1)
+                colorPicker("Cor esquerda", \.ballColorL, side: 0)
+                if let preview {
+                    Image(decorative: preview, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxHeight: 220)
+                }
+                Text("Na imagem da câmera, o que conta como bolinha aparece pintado (direita em verde, esquerda em rosa). Só a bolinha deve ficar pintada: se o fundo pintar, baixe a tolerância ou troque de cor. O quadradinho no centro é de onde a cor é capturada.")
+                    .fontWeight(.light)
+            }
+    }
+
+    private func update() {
+        hands = HandTracker.shared.stats()
+        controllers = ControllerTracker.shared.status()
+        preview = ControllerTracker.shared.preview()
+        // A captured color is written by the tracker; pick it up.
+        let now = VRSettings.current
+        vr.ballColorR = now.ballColorR
+        vr.ballCbR = now.ballCbR
+        vr.ballCrR = now.ballCrR
+        vr.ballColorL = now.ballColorL
+        vr.ballCbL = now.ballCbL
+        vr.ballCrL = now.ballCrL
     }
 }

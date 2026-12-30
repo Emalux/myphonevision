@@ -272,11 +272,15 @@ final class WorldTracker: NSObject, ARSessionDelegate {
         }
         headToWorldRecentered = recenterTransform * rawHead
         latest = (frame.timestamp, headToWorldRecentered)
+        let cameraToWorld = headToWorldRecentered * cameraToHead.inverse
         if VRSettings.current.handTracking > 0.5 {
-            HandTracker.shared.submit(image: frame.capturedImage, intrinsics: frame.camera.intrinsics,
-                                      cameraToWorld: headToWorldRecentered * cameraToHead.inverse,
-                                      upsideDown: flip < 0)
+            HandTracker.shared.submit(image: frame.capturedImage, capturedAt: frame.timestamp,
+                                      intrinsics: frame.camera.intrinsics,
+                                      cameraToWorld: cameraToWorld, upsideDown: flip < 0)
         }
+        ControllerTracker.shared.submit(image: frame.capturedImage, capturedAt: frame.timestamp,
+                                        intrinsics: frame.camera.intrinsics,
+                                        cameraToWorld: cameraToWorld, head: headToWorldRecentered)
         let resolution = frame.camera.imageResolution
         cameraFrame = CameraFrame(image: frame.capturedImage,
                                   intrinsics: frame.camera.intrinsics,

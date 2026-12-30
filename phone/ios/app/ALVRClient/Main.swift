@@ -74,6 +74,7 @@ struct Main: App {
                 // Tap: recenter. Hold 1 s: back to the lobby (and out of test mode).
                 .onTapGesture {
                     EventHandler.shared.recenter()
+                    ControllerTracker.shared.recenter(toForward: true)
                     if Renderer.shared?.saberMode == true { Renderer.shared?.saberGame.recenter() }
                 }
                 .onLongPressGesture(minimumDuration: 1) {
@@ -83,6 +84,7 @@ struct Main: App {
                 .onAppear {   // the sword game is the default: start tracking and the controller link
                     UIApplication.shared.isIdleTimerDisabled = true
                     HandReceiver.shared.start()
+                    ControllerTracker.shared.start()
                     EventHandler.shared.setWorldTrackingParams(isTrackOrientation: true, isTrackPosition: true)
                 }
                 .fullScreenCover(isPresented: $isLobbyPresented, content: {

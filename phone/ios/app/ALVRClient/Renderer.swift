@@ -430,6 +430,10 @@ final class Renderer {
             }
             encoder.setFragmentBytes(&renderUniforms, length: MemoryLayout<VRUniforms>.stride, index: 0)
             encoder.setFragmentBytes(&frameUniforms, length: MemoryLayout<VRFrameUniforms>.stride, index: 1)
+            if !saberMode {
+                let tracked = Renderer.trackedOverlay()
+                tracked.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 2) }
+            }
             if saberMode {
                 saberGame.update(head: renderedHead, now: now)
                 let scene = saberGame.scene()
@@ -467,6 +471,30 @@ final class Renderer {
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    /// What the test room draws of the trackers (see testOverlay in Shaders.metal):
+    /// [0] visible flags (left hand, right hand, left controller, right controller),
+    /// [1...42] the hands' points, then position (w: ball seen) and rotation of each controller.
+    static func trackedOverlay() -> [SIMD4<Float>] {
+        var data = [SIMD4<Float>](repeating: SIMD4(0, 0, 0, 0), count: 47)
+        let settings = VRSettings.current
+        guard settings.showHands > 0.5 else { return data }
+        if settings.handTracking > 0.5 {
+            for (side, points) in HandTracker.shared.points().enumerated() {
+                guard let points else { continue }
+                data[0][side] = 1
+                for (i, p) in points.prefix(21).enumerated() { data[1 + side * 21 + i] = SIMD4(p.x, p.y, p.z, 0) }
+            }
+        }
+        for c in ControllerTracker.shared.states() {
+            data[0][2 + c.side] = 1
+            data[43 + c.side * 2] = SIMD4(c.position.x, c.position.y, c.position.z, c.ballSeen ? 1 : 0)
+            data[44 + c.side * 2] = c.rotation.vector
+            // Controllers replace the hand of that side, as in SteamVR.
+            data[0][c.side] = 0
+        }
+        return data
     }
 
     static func makeVRUniforms(drawable: CAMetalDrawable, head: simd_float4x4) -> VRUniforms {

@@ -255,10 +255,19 @@ class EventHandler: ObservableObject {
             linear_velocity: (0, 0, 0),
             angular_velocity: (0, 0, 0))
         // The target time doubles as the poll timestamp: frames come back tagged with it.
-        // Hand skeletons (left, right), if the camera sees them. No controller pose
-        // is sent for the hands: the server then drives them from the skeletons.
-        let hands = settings.handTracking > 0.5 ? HandTracker.shared.skeletons() : [nil, nil]
-        sendTracking(targetNs, &motion, hands)
+        // Hand skeletons (left, right), if the camera sees them. Without a controller
+        // pose for a hand, the server drives it from the skeleton. A side taken by
+        // the controller tracker sends its controller instead.
+        var hands = settings.handTracking > 0.5 ? HandTracker.shared.skeletons() : [nil, nil]
+        var motions = [motion]
+        for controller in ControllerTracker.shared.states() {
+            hands[controller.side] = nil
+            motions.append(controller.motion)
+        }
+        for button in ControllerTracker.shared.changedButtons() {
+            alvr_send_button(button.path, button.value)
+        }
+        sendTracking(targetNs, motions, hands)
         recordSentPose(SentPose(sendNs: Clock.nowNs(), targetNs: targetNs, orientation: motion.pose.orientation))
         Renderer.shared?.lastRequestedTimestamp = targetNs
 
@@ -270,23 +279,25 @@ class EventHandler: ObservableObject {
         }
     }
 
-    private func sendTracking(_ targetNs: UInt64, _ motion: inout AlvrDeviceMotion, _ hands: [[AlvrPose]?]) {
-        guard hands.contains(where: { $0 != nil }) else {
-            alvr_send_tracking(targetNs, &motion, 1, nil, nil)
-            return
-        }
+    private func sendTracking(_ targetNs: UInt64, _ motions: [AlvrDeviceMotion], _ hands: [[AlvrPose]?]) {
         // Both skeletons in one buffer so the two pointers stay valid during the call.
         let identity = AlvrPose(orientation: AlvrQuat(x: 0, y: 0, z: 0, w: 1), position: (0, 0, 0))
         var joints = [AlvrPose](repeating: identity, count: 52)
         for side in 0..<2 {
             if let hand = hands[side] { joints.replaceSubrange(side * 26 ..< side * 26 + 26, with: hand) }
         }
-        joints.withUnsafeBufferPointer { buffer in
-            var pointers: [UnsafePointer<AlvrPose>?] = (0..<2).map { side in
-                hands[side] == nil ? nil : buffer.baseAddress! + side * 26
+        motions.withUnsafeBufferPointer { devices in
+            guard hands.contains(where: { $0 != nil }) else {
+                alvr_send_tracking(targetNs, devices.baseAddress, UInt64(devices.count), nil, nil)
+                return
             }
-            pointers.withUnsafeMutableBufferPointer { p in
-                alvr_send_tracking(targetNs, &motion, 1, p.baseAddress, nil)
+            joints.withUnsafeBufferPointer { buffer in
+                var pointers: [UnsafePointer<AlvrPose>?] = (0..<2).map { side in
+                    hands[side] == nil ? nil : buffer.baseAddress! + side * 26
+                }
+                pointers.withUnsafeMutableBufferPointer { p in
+                    alvr_send_tracking(targetNs, devices.baseAddress, UInt64(devices.count), p.baseAddress, nil)
+                }
             }
         }
     }

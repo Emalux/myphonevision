@@ -314,6 +314,64 @@ static float4 testRoom(float3 ro, float3 rd, bool passthrough, thread float &dis
     return float4(mix(base, float3(1.0), line * 0.85), 1.0);
 }
 
+static float saberCapsule(float3 ro, float3 rd, float3 pa, float3 pb, float r);
+
+// Nearest hit of a sphere along a ray from outside it, or -1.
+static float overlaySphere(float3 ro, float3 rd, float3 center, float r) {
+    float3 oc = ro - center;
+    float b = dot(oc, rd);
+    float h = b * b - (dot(oc, oc) - r * r);
+    return h > 0.0 ? -b - sqrt(h) : -1.0;
+}
+
+static float3 quatRotate(float4 q, float3 v) {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+// Draws the tracked hands (balls and bones) and controllers over the test room.
+// `d` is Renderer.trackedOverlay().
+static void testOverlay(float3 ro, float3 rd, constant float4 *d, thread float4 &color, thread float &distance) {
+    const int2 bones[23] = {
+        int2(0, 1), int2(1, 2), int2(2, 3), int2(3, 4),
+        int2(0, 5), int2(5, 6), int2(6, 7), int2(7, 8),
+        int2(0, 9), int2(9, 10), int2(10, 11), int2(11, 12),
+        int2(0, 13), int2(13, 14), int2(14, 15), int2(15, 16),
+        int2(0, 17), int2(17, 18), int2(18, 19), int2(19, 20),
+        int2(5, 9), int2(9, 13), int2(13, 17) };
+    for (int side = 0; side < 2; side++) {
+        float3 tint = side == 0 ? float3(0.1, 0.8, 1.0) : float3(1.0, 0.5, 0.1);
+        if (d[0][side] > 0.5) {
+            constant float4 *p = d + 1 + side * 21;
+            // Skip rays that pass nowhere near the hand.
+            float3 toHand = p[9].xyz - ro;
+            float along = dot(toHand, rd);
+            if (dot(toHand, toHand) - along * along < 0.25 * 0.25) {
+                for (int i = 0; i < 21; i++) {
+                    float t = overlaySphere(ro, rd, p[i].xyz, 0.010);
+                    if (t > 0.0 && t < distance) { distance = t; color = float4(mix(tint, float3(1.0), 0.6), 1.0); }
+                }
+                for (int i = 0; i < 23; i++) {
+                    float t = saberCapsule(ro, rd, p[bones[i].x].xyz, p[bones[i].y].xyz, 0.006);
+                    if (t > 0.0 && t < distance) { distance = t; color = float4(tint, 1.0); }
+                }
+            }
+        }
+        if (d[0][2 + side] > 0.5) {
+            float4 position = d[43 + side * 2];
+            float4 q = d[44 + side * 2];
+            float t = overlaySphere(ro, rd, position.xyz, 0.025);
+            // The ball is bright when the camera sees it, dim when it is held or guessed.
+            if (t > 0.0 && t < distance) { distance = t; color = float4(position.w > 0.5 ? tint : tint * 0.35, 1.0); }
+            float3 forward = position.xyz + quatRotate(q, float3(0.0, 0.0, -0.15));
+            float3 up = position.xyz + quatRotate(q, float3(0.0, 0.07, 0.0));
+            t = saberCapsule(ro, rd, position.xyz, forward, 0.008);
+            if (t > 0.0 && t < distance) { distance = t; color = float4(1.0, 1.0, 1.0, 1.0); }
+            t = saberCapsule(ro, rd, position.xyz, up, 0.006);
+            if (t > 0.0 && t < distance) { distance = t; color = float4(0.1, 1.0, 0.2, 1.0); }
+        }
+    }
+}
+
 struct TestEyesOut {
     half4 color [[ color(0) ]];
     float distance [[ color(1) ]];   // along the eye ray, m (for occlusion)
@@ -323,7 +381,8 @@ struct TestEyesOut {
 // u.headToWorld is the (possibly delayed) render pose, f.fovTan each eye's FOV.
 fragment TestEyesOut vrTestEyes(TextureMappingVertex in [[ stage_in ]],
                           constant VRUniforms &u [[ buffer(0) ]],
-                          constant VRFrameUniforms &f [[ buffer(1) ]]) {
+                          constant VRFrameUniforms &f [[ buffer(1) ]],
+                          constant float4 *tracked [[ buffer(2) ]]) {
     float2 uv = in.textureCoordinate;
     int eye = uv.x < 0.5 ? 0 : 1;
     float4 fov = f.fovTan[eye];
@@ -334,7 +393,9 @@ fragment TestEyesOut vrTestEyes(TextureMappingVertex in [[ stage_in ]],
     float3 rd = normalize((u.headToWorld * float4(normalize(float3(tanAngle, -1.0)), 0.0)).xyz);
     TestEyesOut out;
     float distance;
-    out.color = half4(testRoom(ro, rd, u.misc.y > 0.5, distance));
+    float4 color = testRoom(ro, rd, u.misc.y > 0.5, distance);
+    testOverlay(ro, rd, tracked, color, distance);
+    out.color = half4(color);
     out.distance = distance;
     return out;
 }
