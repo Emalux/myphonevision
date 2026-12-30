@@ -534,6 +534,21 @@ final class ControllerTracker {
                 rgba[i + 2] = color.2
             }
         }
+        // The hand points Vision found: left blue, right orange.
+        for (side, points) in HandTracker.shared.imagePoints().enumerated() {
+            let color: (UInt8, UInt8, UInt8) = side == 0 ? (30, 200, 255) : (255, 140, 20)
+            for point in points {
+                let px = Int(point.x / 8), py = Int(point.y / 8)
+                for y in (py - 1)...(py + 1) where y >= 0 && y < ph {
+                    for x in (px - 1)...(px + 1) where x >= 0 && x < pw {
+                        let i = (y * pw + x) * 4
+                        rgba[i] = color.0
+                        rgba[i + 1] = color.1
+                        rgba[i + 2] = color.2
+                    }
+                }
+            }
+        }
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
               let image = CGImage(width: pw, height: ph, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pw * 4,
                                   space: CGColorSpaceCreateDeviceRGB(),

@@ -417,12 +417,12 @@ struct ExperimentalView: View {
     private var handsSection: some View {
             Section("Mãos") {
                 toggle("Rastrear mãos pela câmera", \.handTracking)
-                slider("Previsão (ms)", \.handPredictionMs, 0...100, 5, "%.0f")
+                slider("Previsão (ms)", \.handPredictionMs, 0...150, 5, "%.0f")
                 slider("Estabilidade", \.handSmoothing, 0...1, 0.05, "%.2f")
                 slider("Calibrar distância", \.handScale, 0.7...1.4, 0.02, "%.2f")
                 ListItem(title: "Análises por segundo", content: "\(hands.fps)  (\(Int(hands.processMs)) ms cada)")
-                ListItem(title: "Mão esquerda", content: meters(hands.distance[0]))
-                ListItem(title: "Mão direita", content: meters(hands.distance[1]))
+                ListItem(title: "Mão esquerda", content: "\(meters(hands.distance[0]))  \(hands.found[0])/s")
+                ListItem(title: "Mão direita", content: "\(meters(hands.distance[1]))  \(hands.found[1])/s")
                 Text("Mais previsão: a mão atrasa menos, mas passa do ponto. Mais estabilidade: treme menos, mas responde mais devagar.")
                     .fontWeight(.light)
             }
@@ -461,7 +461,7 @@ struct ExperimentalView: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(maxHeight: 220)
                 }
-                Text("Na imagem da câmera, o que conta como bolinha aparece pintado (direita em verde, esquerda em rosa). Só a bolinha deve ficar pintada: se o fundo pintar, baixe a tolerância ou troque de cor. O quadradinho no centro é de onde a cor é capturada.")
+                Text("Os pontos das mãos aparecem em azul (esquerda) e laranja (direita). Na imagem da câmera, o que conta como bolinha aparece pintado (direita em verde, esquerda em rosa). Só a bolinha deve ficar pintada: se o fundo pintar, baixe a tolerância ou troque de cor. O quadradinho no centro é de onde a cor é capturada.")
                     .fontWeight(.light)
             }
     }
