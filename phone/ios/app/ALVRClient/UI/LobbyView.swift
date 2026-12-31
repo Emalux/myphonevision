@@ -40,7 +40,7 @@ struct VRSettings {
     var handSmoothing: Float = 0.5     // 0 quick and shaky ... 1 steady and slower
     var handScale: Float = 1           // distance calibration (bigger hands: above 1)
     var ctrlTracker: Float = 0         // 1: send a paired game controller as a VR controller
-    var ctrlMode: Float = 0            // one controller: 0 right hand, 1 left hand, 2 split over both
+    var ctrlMode: Float = 0            // one controller: 0 both hands, 1 left hand, 2 right hand
     var ctrlLevel: Float = 1           // 1: the accelerometer corrects the controller's tilt
     var ctrlMethod: Float = 0          // index into ControllerTracker.methods
     var ctrlFlipX: Float = 0           // 1: that gyro axis is reversed
@@ -381,6 +381,7 @@ struct ExperimentalView: View {
             testSection
             handsSection
             controllerSection
+            oneControllerSection
             debugSection
             cameraSection
         }
@@ -427,12 +428,23 @@ struct ExperimentalView: View {
                 Button("Trocar esquerda e direita") { ControllerTracker.shared.swapSides() }
                 Picker("Se houver só um controle", selection: Binding(get: { Int(vr.ctrlMode) },
                                                                       set: { saved.wrappedValue.ctrlMode = Float($0) })) {
-                    Text("Mão direita").tag(0)
-                    Text("Mão esquerda").tag(1)
-                    Text("As duas (sem debug)").tag(2)
+                    Text("As duas mãos").tag(0)
+                    Text("Só a esquerda").tag(1)
+                    Text("Só a direita").tag(2)
                 }
                 Text("Controle 1 (o primeiro a conectar, luz azul) é a mão esquerda: analógico esquerdo, L1, L2, seta para baixo = X, seta para cima = Y, Share = menu. Controle 2 (luz vermelha) é a direita: analógico direito, R1, R2, ✕ = A, ○ = B, Options = sistema. Parear: Ajustes → Bluetooth, segurando Share + PS.")
                     .fontWeight(.light)
+            }
+    }
+
+    private var oneControllerSection: some View {
+            Section("Um controle para as duas mãos") {
+                ListItem(title: "Touchpad, cada metade", content: "girar o controle daquele lado")
+                ListItem(title: "L3 + R3 juntos", content: "modo de mover (luz verde)")
+                ListItem(title: "No modo de mover", content: "cada metade move o seu lado")
+                ListItem(title: "Segurando L3 + metade direita", content: "esquerdo sobe/desce")
+                ListItem(title: "Segurando R3 + metade esquerda", content: "direito sobe/desce")
+                ListItem(title: "Clique no touchpad", content: "no modo de mover: zerar; fora: apontar")
             }
     }
 
