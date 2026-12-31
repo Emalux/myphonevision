@@ -368,6 +368,13 @@ static void testOverlay(float3 ro, float3 rd, constant float4 *d, thread float4 
             if (t > 0.0 && t < distance) { distance = t; color = float4(1.0, 1.0, 1.0, 1.0); }
             t = saberCapsule(ro, rd, position.xyz, up, 0.006);
             if (t > 0.0 && t < distance) { distance = t; color = float4(0.1, 1.0, 0.2, 1.0); }
+            // One small dot per method number above it.
+            int dots = int(d[47].x) + 1;
+            for (int i = 0; i < dots; i++) {
+                float3 dot_ = position.xyz + float3((float(i) - 0.5 * float(dots - 1)) * 0.022, 0.11, 0.0);
+                t = overlaySphere(ro, rd, dot_, 0.007);
+                if (t > 0.0 && t < distance) { distance = t; color = float4(1.0, 1.0, 1.0, 1.0); }
+            }
         }
     }
 }

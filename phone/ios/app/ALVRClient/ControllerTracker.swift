@@ -2,10 +2,16 @@
 //  ControllerTracker.swift
 //  ALVRClient
 //
-//  Experimental: a game controller paired to the phone (DualShock 4) becomes a VR
-//  controller. Rotation comes from its gyro, buttons from the controller, and
-//  position from the camera, which looks for a colored ball of known size stuck
-//  to it (its distance comes from how big the ball looks).
+//  Experimental: game controllers paired to the phone (DualShock 4) become VR
+//  controllers. Controller 1 is the left hand and uses its left half; controller 2
+//  is the right hand and uses its right half. The half that isn't held is for
+//  calibration (see debugNames).
+//
+//  Rotation comes from the gyro. There is no positional sensor, so the position
+//  is taken, depending on the method chosen, from
+//    - the hand holding the controller, as seen by the camera (HandTracker);
+//    - the controller's light bar, if it faces the camera;
+//    - an arm model: the hand swings around an elbow as the controller turns.
 //
 
 import ARKit
@@ -14,17 +20,14 @@ import GameController
 final class ControllerTracker {
     static let shared = ControllerTracker()
 
-    static let colors: [(name: String, rgb: SIMD3<Float>)] = [
-        ("Verde", SIMD3(40, 220, 70)), ("Rosa", SIMD3(255, 40, 150)), ("Azul", SIMD3(30, 100, 255)),
-        ("Laranja", SIMD3(255, 120, 20)), ("Amarelo", SIMD3(240, 225, 30)),
-    ]
+    static let methods = ["Automático", "Pela mão", "Pela luz", "Só giroscópio"]
 
     /// A virtual controller to send: side 0 left, 1 right.
     struct State {
         let side: Int
         let position: SIMD3<Float>
         let rotation: simd_quatf
-        let ballSeen: Bool
+        let cameraSeen: Bool
         let motion: AlvrDeviceMotion
     }
 
@@ -35,23 +38,38 @@ final class ControllerTracker {
 
     struct Status {
         var connected: Int
-        var distance: [Float?]          // to each side's ball
+        var source: [String]            // where each side's position comes from
+        var light: [Bool]               // each side's light bar seen
     }
 
     /// One paired controller: its rotation and the latest state of its buttons.
     private final class Pad {
         let controller: GCController
+        var side: Int                                          // 0 left, 1 right
         var rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)   // controller -> world
         var rate = SIMD3<Float>(repeating: 0)                  // rad/s, controller axes
+        var bias = SIMD3<Float>(repeating: 0)                  // gyro reading when still
+        var stillSince = 0.0
+        var calibrateUntil = 0.0
         var motionTime = 0.0
         var values: [String: Float] = [:]                      // input name -> value
-        init(_ controller: GCController) { self.controller = controller }
+        init(_ controller: GCController, side: Int) { self.controller = controller; self.side = side }
     }
 
-    private struct Ball {
-        var filter = OneEuro3()
+    private struct Light {
+        var position = SIMD3<Float>(repeating: 0)
         var time = -100.0
-        var depth: Float = 0
+    }
+
+    /// Where one virtual controller is.
+    private struct Track {
+        var shown: SIMD3<Float>?
+        var time = 0.0
+        var velocity = SIMD3<Float>(repeating: 0)
+        var correction = SIMD3<Float>(repeating: 0)   // camera position minus arm model, when last seen
+        var seenTime = -100.0
+        var lastSeen = SIMD3<Float>(repeating: 0)
+        var source = "-"
     }
 
     private let lock = NSLock()
@@ -59,16 +77,17 @@ final class ControllerTracker {
     private let inputQueue = DispatchQueue(label: "Controller input", qos: .userInteractive)
     private var started = false
     private var pads: [Pad] = []
-    private var balls = [Ball(), Ball()]            // left, right
+    private var lights = [Light(), Light()]         // left, right
+    private var tracks = [Track(), Track()]
+    private var offsets: [SIMD3<Float>] = [ControllerTracker.loadOffset(0), ControllerTracker.loadOffset(1)]
     private var head = matrix_identity_float4x4
     private var busy = false
     private var lastSubmit = 0.0
-    private var captureSide: Int?
     private var previewImage: CGImage?
     private var sent: [String: (value: Float, scalar: Bool)] = [:]   // button path -> last value sent
 
     /// Set while the Experimental tab is open: the camera is then searched and a
-    /// picture of what matches is kept, even with the tracker off.
+    /// picture of what is found is kept, even with the tracker off.
     var previewing = false
 
     // ---- Controllers ----------------------------------------------------------
@@ -83,19 +102,46 @@ final class ControllerTracker {
         refresh()
     }
 
+    /// Controller 1 is the first connected (left hand), controller 2 the second.
     private func refresh() {
         let found = GCController.controllers().filter { $0.extendedGamepad != nil }
         lock.lock()
-        let old = pads
-        pads = found.map { controller in old.first { $0.controller === controller } ?? Pad(controller) }
-        let current = pads
+        var kept = pads.filter { pad in found.contains { $0 === pad.controller } }
+        for controller in found where !kept.contains(where: { $0.controller === controller }) {
+            let side = kept.contains { $0.side == 0 } ? 1 : 0
+            kept.append(Pad(controller, side: side))
+        }
+        pads = kept
         lock.unlock()
-        for pad in current { attach(pad) }
+        for pad in kept { attach(pad) }
+        mark()
+    }
+
+    /// Show on each controller which one it is: 1 blue (left), 2 red (right).
+    private func mark() {
+        lock.lock()
+        let current = pads.map { ($0.controller, $0.side) }
+        lock.unlock()
+        for (controller, side) in current {
+            controller.playerIndex = side == 0 ? .index1 : .index2
+            controller.light?.color = side == 0 ? GCColor(red: 0, green: 0, blue: 1) : GCColor(red: 1, green: 0, blue: 0)
+        }
+    }
+
+    /// Exchange which controller is the left one.
+    func swapSides() {
+        lock.lock()
+        for pad in pads { pad.side = 1 - pad.side }
+        lock.unlock()
+        DispatchQueue.main.async { self.mark() }
     }
 
     private func attach(_ pad: Pad) {
         let controller = pad.controller
         controller.handlerQueue = inputQueue
+        // Otherwise iOS takes Share and Options for screenshots and its own menus.
+        controller.extendedGamepad?.buttonOptions?.preferredSystemGestureState = .disabled
+        controller.extendedGamepad?.buttonMenu.preferredSystemGestureState = .disabled
         controller.extendedGamepad?.valueChangedHandler = { [weak self] gamepad, _ in
             self?.read(gamepad, into: pad)
         }
@@ -112,6 +158,16 @@ final class ControllerTracker {
         }
     }
 
+    /// The buttons of the half that isn't held. Controller 1 (left) has them on its
+    /// right half, controller 2 on its left half.
+    private static func debugNames(_ side: Int) -> (recenter: String, reset: String, calibrate: String, method: String,
+                                                    stickX: String, stickY: String, height: String, swap: String, head: String) {
+        if side == 0 {
+            return ("cross", "circle", "triangle", "square", "rx", "ry", "r1", "r2", "options")
+        }
+        return ("down", "right", "up", "left", "lx", "ly", "l1", "l2", "share")
+    }
+
     private func read(_ g: GCExtendedGamepad, into pad: Pad) {
         var v: [String: Float] = [:]
         v["lx"] = g.leftThumbstick.xAxis.value
@@ -126,40 +182,120 @@ final class ControllerTracker {
         v["r2"] = g.rightTrigger.value
         v["cross"] = g.buttonA.isPressed ? 1 : 0
         v["circle"] = g.buttonB.isPressed ? 1 : 0
+        v["square"] = g.buttonX.isPressed ? 1 : 0
+        v["triangle"] = g.buttonY.isPressed ? 1 : 0
         v["up"] = g.dpad.up.isPressed ? 1 : 0
         v["down"] = g.dpad.down.isPressed ? 1 : 0
+        v["left"] = g.dpad.left.isPressed ? 1 : 0
+        v["right"] = g.dpad.right.isPressed ? 1 : 0
         v["share"] = g.buttonOptions?.isPressed == true ? 1 : 0
         v["options"] = g.buttonMenu.isPressed ? 1 : 0
+        let split = Int(VRSettings.current.ctrlMode) == 2
         lock.lock()
+        let old = pad.values
         pad.values = v
+        let side = pad.side
+        let whole = pads.count == 1 && split          // both halves are in use: no debug
         lock.unlock()
+        if whole { return }
+
+        let names = ControllerTracker.debugNames(side)
+        func pressed(_ name: String) -> Bool { (v[name] ?? 0) > 0.7 && (old[name] ?? 0) <= 0.7 }
+        if pressed(names.recenter) { recenter(toForward: false) }
+        if pressed(names.reset) { resetOffset(side) }
+        if pressed(names.calibrate) { calibrate(pad) }
+        if pressed(names.method) { nextMethod() }
+        if pressed(names.swap) { swapSides() }
+        if pressed(names.head) {
+            DispatchQueue.main.async {
+                EventHandler.shared.recenter()
+                self.recenter(toForward: true)
+            }
+        }
+    }
+
+    private func nextMethod() {
+        DispatchQueue.main.async {
+            var settings = VRSettings.current
+            settings.ctrlMethod = Float((Int(settings.ctrlMethod) + 1) % ControllerTracker.methods.count)
+            settings.save()
+        }
+    }
+
+    private static func loadOffset(_ side: Int) -> SIMD3<Float> {
+        let a = UserDefaults.standard.array(forKey: "ctrlOffset\(side)") as? [Double] ?? []
+        return a.count == 3 ? SIMD3(Float(a[0]), Float(a[1]), Float(a[2])) : SIMD3(repeating: 0)
+    }
+
+    private func saveOffset(_ side: Int) {
+        let o = offsets[side]
+        UserDefaults.standard.set([Double(o.x), Double(o.y), Double(o.z)], forKey: "ctrlOffset\(side)")
+    }
+
+    /// Forget where the stick moved this controller and what the camera corrected.
+    func resetOffset(_ side: Int) {
+        lock.lock()
+        offsets[side] = SIMD3(repeating: 0)
+        tracks[side] = Track()
+        saveOffset(side)
+        lock.unlock()
+    }
+
+    /// Leave the controller still for two seconds: measures the gyro's drift.
+    private func calibrate(_ pad: Pad) {
+        lock.lock()
+        pad.calibrateUntil = CACurrentMediaTime() + 2
+        pad.bias = SIMD3(repeating: 0)
+        lock.unlock()
+    }
+
+    func calibrateAll() {
+        lock.lock()
+        let current = pads
+        lock.unlock()
+        for pad in current { calibrate(pad) }
     }
 
     /// Turn with the gyro; let the accelerometer slowly correct the tilt. The axis
     /// swap is the one SDL uses for these sensors on Apple systems.
     private func integrate(_ motion: GCMotion, into pad: Pad) {
         let now = CACurrentMediaTime()
+        let settings = VRSettings.current
+        let flip = SIMD3<Float>(settings.ctrlFlipX > 0.5 ? -1 : 1,
+                                settings.ctrlFlipY > 0.5 ? -1 : 1,
+                                settings.ctrlFlipZ > 0.5 ? -1 : 1)
         let r = motion.rotationRate
-        let rate = SIMD3<Float>(Float(r.x), Float(r.z), Float(-r.y))
+        let reading = SIMD3<Float>(Float(r.x), Float(r.z), Float(-r.y)) * flip
         let a = motion.acceleration
         let up = SIMD3<Float>(Float(-a.x), Float(-a.y), Float(-a.z))
-        let level = VRSettings.current.ctrlLevel > 0.5
+        let g = simd_length(up)
         lock.lock()
         defer { lock.unlock() }
         let dt = Float(min(max(now - pad.motionTime, 0), 0.05))
         pad.motionTime = now
+
+        // The gyro reads a little even when still; learn that while it is still.
+        let calibrating = now < pad.calibrateUntil
+        if calibrating {
+            pad.bias += (reading - pad.bias) * min(dt * 3, 1)
+        } else if simd_length(reading - pad.bias) < 0.06 && abs(g - 1) < 0.05 {
+            if pad.stillSince == 0 { pad.stillSince = now }
+            if now - pad.stillSince > 1 { pad.bias += (reading - pad.bias) * min(dt * 0.5, 1) }
+        } else {
+            pad.stillSince = 0
+        }
+        let rate = calibrating ? SIMD3<Float>(repeating: 0) : reading - pad.bias
         pad.rate = rate
         let speed = simd_length(rate)
         if speed > 1e-4 {
             pad.rotation = pad.rotation * simd_quatf(angle: speed * dt, axis: rate / speed)
         }
-        let g = simd_length(up)
-        if level && g > 0.85 && g < 1.15 {              // only when not being swung
+        if settings.ctrlLevel > 0.5 && g > 0.85 && g < 1.15 {      // only when not being swung
             let measured = pad.rotation.act(up / g)
             let axis = simd_cross(measured, SIMD3<Float>(0, 1, 0))
             let s = simd_length(axis)
             if s > 1e-4 {
-                let angle = atan2(s, measured.y) * min(dt, 1)
+                let angle = atan2(s, measured.y) * min(dt * (calibrating ? 4 : 1), 1)
                 pad.rotation = simd_quatf(angle: angle, axis: axis / s) * pad.rotation
             }
         }
@@ -185,70 +321,140 @@ final class ControllerTracker {
             let current = ControllerTracker.yaw(pad.rotation.act(SIMD3(0, 0, -1)))
             pad.rotation = simd_normalize(simd_quatf(angle: target - current, axis: SIMD3(0, 1, 0)) * pad.rotation)
         }
+        tracks = [Track(), Track()]
     }
 
-    // ---- What is sent ---------------------------------------------------------
+    // ---- Where the controllers are --------------------------------------------
 
-    /// Which pad drives each side (left, right). Two controllers: the first is the
-    /// right hand. One: as chosen in the Experimental tab.
+    /// Which pad drives each side (left, right). One controller alone: as chosen in
+    /// the Experimental tab.
     private func assignment(_ mode: Int) -> [Pad?] {
-        if pads.count >= 2 { return [pads[1], pads[0]] }
+        if pads.count >= 2 {
+            return [pads.first { $0.side == 0 }, pads.first { $0.side == 1 }]
+        }
         guard let pad = pads.first else { return [nil, nil] }
         switch mode {
-        case 1: return [pad, nil]
+        case 1: pad.side = 0; return [pad, nil]
         case 2: return [pad, pad]
-        default: return [nil, pad]
+        default: pad.side = 1; return [nil, pad]
         }
     }
 
     private static let devices: [UInt64] = [alvr_path_string_to_id("/user/hand/left"),
                                             alvr_path_string_to_id("/user/hand/right")]
 
+    /// Where the hand would be for this rotation: the upper arm hangs from the
+    /// shoulder and the forearm and hand turn with the controller.
+    private func armPosition(side: Int, rotation: simd_quatf) -> SIMD3<Float> {
+        let sign: Float = side == 0 ? -1 : 1
+        let turn = simd_quatf(angle: headYaw(), axis: SIMD3(0, 1, 0))
+        let headPosition = SIMD3(head.columns.3.x, head.columns.3.y, head.columns.3.z)
+        let elbow = headPosition + turn.act(SIMD3(sign * 0.2, -0.45, -0.02))
+        // The forearm follows most of the turn, the wrist the rest.
+        let forearm = simd_slerp(turn, rotation, 0.8)
+        return elbow + forearm.act(SIMD3(0, 0, -0.28)) + rotation.act(SIMD3(0, 0, -0.07))
+    }
+
+    /// Update and return one side's position. Call with the lock held.
+    private func place(side: Int, pad: Pad, method: Int, hand: SIMD3<Float>?, now: Double) -> (SIMD3<Float>, Bool) {
+        var track = tracks[side]
+        let arm = armPosition(side: side, rotation: pad.rotation)
+        var camera: SIMD3<Float>?
+        var source = "giroscópio"
+        if method == 0 || method == 1, let hand {
+            camera = hand
+            source = "mão"
+        }
+        if camera == nil && (method == 0 || method == 2) && now - lights[side].time < 0.2 {
+            camera = lights[side].position
+            source = "luz"
+        }
+
+        var goal = arm
+        let dt = Float(min(max(now - track.time, 0), 0.1))
+        if let camera {
+            goal = camera
+            track.correction = camera - arm
+            track.seenTime = now
+            track.lastSeen = camera
+        } else if method == 0 && now - track.seenTime < 30 {
+            // Carry on from where the camera last had it, sliding back to the
+            // plain arm model over a while.
+            track.correction *= exp(-dt / 8)
+            goal = arm + track.correction
+            source = "giroscópio (depois da câmera)"
+        } else if (method == 1 || method == 2) && now - track.seenTime < 1.5 {
+            goal = track.lastSeen
+            source = "última posição"
+        }
+
+        // Stick of the unheld half: move it by hand (with the shoulder button: up and down).
+        let names = ControllerTracker.debugNames(side)
+        let split = pads.count == 1 && Int(VRSettings.current.ctrlMode) == 2
+        if !split {
+            var x = pad.values[names.stickX] ?? 0, y = pad.values[names.stickY] ?? 0
+            if abs(x) < 0.15 { x = 0 }
+            if abs(y) < 0.15 { y = 0 }
+            if x != 0 || y != 0 {
+                let up = (pad.values[names.height] ?? 0) > 0.5
+                offsets[side] += SIMD3(x, up ? y : 0, up ? 0 : -y) * (0.4 * dt)
+                offsets[side] = simd_clamp(offsets[side], SIMD3(repeating: -0.8), SIMD3(repeating: 0.8))
+                saveOffset(side)
+            }
+        }
+        let turn = simd_quatf(angle: headYaw(), axis: SIMD3(0, 1, 0))
+        goal += turn.act(offsets[side])
+        if split { goal += turn.act(SIMD3(side == 0 ? -0.08 : 0.08, 0, 0)) }
+
+        // Ease toward it, so changing source doesn't make it jump.
+        if let last = track.shown, now - track.time < 0.3 {
+            if dt > 0.002 {
+                let next = last + (goal - last) * (1 - exp(-dt / 0.035))
+                track.velocity += ((next - last) / dt - track.velocity) * min(dt / 0.05, 1)
+                track.shown = next
+                track.time = now
+            }
+        } else {
+            track.shown = goal
+            track.velocity = SIMD3(repeating: 0)
+            track.time = now
+        }
+        track.source = source
+        tracks[side] = track
+        return (track.shown ?? goal, camera != nil)
+    }
+
     /// The controllers to show and send now; empty when the tracker is off.
     func states() -> [State] {
         let settings = VRSettings.current
         guard settings.ctrlTracker > 0.5 else { return [] }
         let mode = Int(settings.ctrlMode)
+        let method = Int(settings.ctrlMethod)
+        // The middle of each hand's palm (asked before taking our lock).
+        let hands: [SIMD3<Float>?] = HandTracker.shared.points().map { points in
+            guard let points, points.count == 21 else { return nil }
+            var sum = points[0]
+            for i in [5, 9, 13, 17] { sum += points[i] }
+            return sum / 5
+        }
         let now = CACurrentMediaTime()
         lock.lock()
         defer { lock.unlock() }
         let sides = assignment(mode)
-        let split = pads.count == 1 && mode == 2
-        let headPosition = SIMD3(head.columns.3.x, head.columns.3.y, head.columns.3.z)
-        let turn = simd_quatf(angle: headYaw(), axis: SIMD3(0, 1, 0))
         var out: [State] = []
         for side in 0..<2 {
             guard let pad = sides[side] else { continue }
-            let sign: Float = side == 0 ? -1 : 1
-            // Split: one physical controller and one ball, the hands either side of it.
-            let ball = split ? balls[1] : balls[side]
-            let age = now - ball.time
-            let seen = age < 0.15
-            var position: SIMD3<Float>
-            var velocity = SIMD3<Float>(repeating: 0)
-            if age < 1.5 {
-                position = ball.filter.value
-                if seen {
-                    velocity = ball.filter.velocity
-                    if settings.handPredictionMs > 0 {
-                        let ahead = min(max(age + Double(settings.handPredictionMs) / 1000, 0), 0.15)
-                        position += ball.filter.displacement(ahead: Float(ahead))
-                    }
-                }
-                if split { position += turn.act(SIMD3(sign * 0.08, 0, 0)) }
-            } else {
-                // No ball: rest in front of the body.
-                position = headPosition + turn.act(SIMD3(sign * (split ? 0.1 : 0.2), -0.3, -0.35))
-            }
+            let (position, seen) = place(side: side, pad: pad, method: method, hand: hands[side], now: now)
             let q = pad.rotation
             let w = q.act(pad.rate)
+            let v = tracks[side].velocity
             let motion = AlvrDeviceMotion(
                 device_id: ControllerTracker.devices[side],
                 pose: AlvrPose(orientation: AlvrQuat(x: q.imag.x, y: q.imag.y, z: q.imag.z, w: q.real),
                                position: (position.x, position.y, position.z)),
-                linear_velocity: (velocity.x, velocity.y, velocity.z),
+                linear_velocity: (v.x, v.y, v.z),
                 angular_velocity: (w.x, w.y, w.z))
-            out.append(State(side: side, position: position, rotation: q, ballSeen: seen, motion: motion))
+            out.append(State(side: side, position: position, rotation: q, cameraSeen: seen, motion: motion))
         }
         return out
     }
@@ -261,14 +467,12 @@ final class ControllerTracker {
         return withUnsafeBytes(of: &raw) { $0.load(as: AlvrButtonValue.self) }
     }
 
-    /// The inputs of one virtual controller, from a pad's buttons. Split: only the
-    /// pad's own half.
-    private static func inputs(_ v: [String: Float], side: Int, split: Bool) -> [String: (value: Float, scalar: Bool)] {
+    /// The inputs of one virtual controller, from the half of the pad its hand holds.
+    private static func inputs(_ v: [String: Float], side: Int) -> [String: (value: Float, scalar: Bool)] {
         func value(_ name: String) -> Float { v[name] ?? 0 }
-        // The whole controller drives one hand, or its own half when split.
+        // Only the half the hand holds.
         func pick(_ left: String, _ right: String) -> Float {
-            if split { return value(side == 0 ? left : right) }
-            return abs(value(left)) > abs(value(right)) ? value(left) : value(right)
+            return value(side == 0 ? left : right)
         }
         let hand = side == 0 ? "/user/hand/left/input/" : "/user/hand/right/input/"
         var out: [String: (value: Float, scalar: Bool)] = [:]
@@ -285,20 +489,20 @@ final class ControllerTracker {
         scalar("thumbstick/y", y)
         binary("thumbstick/click", click)
         binary("thumbstick/touch", abs(x) + abs(y) > 0.2 ? 1 : click)
-        let low = split && side == 0 ? value("down") : value("cross")
-        let high = split && side == 0 ? value("up") : value("circle")
+        let low = side == 0 ? value("down") : value("cross")
+        let high = side == 0 ? value("up") : value("circle")
         if side == 0 {
             binary("x/click", low)
             binary("x/touch", low)
             binary("y/click", high)
             binary("y/touch", high)
-            binary("menu/click", split ? value("share") : max(value("share"), value("options")))
+            binary("menu/click", value("share"))
         } else {
             binary("a/click", low)
             binary("a/touch", low)
             binary("b/click", high)
             binary("b/touch", high)
-            binary("system/click", split ? value("options") : max(value("share"), value("options")))
+            binary("system/click", value("options"))
         }
         return out
     }
@@ -312,10 +516,9 @@ final class ControllerTracker {
         lock.lock()
         if settings.ctrlTracker > 0.5 {
             let sides = assignment(mode)
-            let split = pads.count == 1 && mode == 2
             for side in 0..<2 {
                 guard let pad = sides[side] else { continue }
-                wanted.merge(ControllerTracker.inputs(pad.values, side: side, split: split)) { _, new in new }
+                wanted.merge(ControllerTracker.inputs(pad.values, side: side)) { _, new in new }
             }
         }
         lock.unlock()
@@ -336,13 +539,15 @@ final class ControllerTracker {
         return out
     }
 
-    // ---- The ball -------------------------------------------------------------
+    // ---- The camera -----------------------------------------------------------
 
     func status() -> Status {
         let now = CACurrentMediaTime()
         lock.lock()
         defer { lock.unlock() }
-        return Status(connected: pads.count, distance: balls.map { now - $0.time < 0.3 ? $0.depth : nil })
+        return Status(connected: pads.count,
+                      source: tracks.map { now - $0.time < 0.5 ? $0.source : "-" },
+                      light: lights.map { now - $0.time < 0.3 })
     }
 
     func preview() -> CGImage? {
@@ -351,18 +556,12 @@ final class ControllerTracker {
         return previewImage
     }
 
-    /// Take the next frame's center color as this side's ball color.
-    func captureColor(side: Int) {
-        lock.lock()
-        captureSide = side
-        lock.unlock()
-    }
-
-    /// Search a camera frame for the balls (~30 times a second, skipping while busy).
+    /// Search a camera frame for the light bars (~30 times a second, skipping while busy).
     func submit(image: CVPixelBuffer, capturedAt: Double, intrinsics: simd_float3x3,
                 cameraToWorld: simd_float4x4, head: simd_float4x4) {
         let now = CACurrentMediaTime()
-        let enabled = VRSettings.current.ctrlTracker > 0.5
+        let settings = VRSettings.current
+        let enabled = settings.ctrlTracker > 0.5 && (Int(settings.ctrlMethod) == 0 || Int(settings.ctrlMethod) == 2)
         lock.lock()
         self.head = head
         if !(previewing || enabled) || busy || now - lastSubmit < 0.030 { lock.unlock(); return }
@@ -377,19 +576,6 @@ final class ControllerTracker {
         }
     }
 
-    /// Cb and Cr (full range) of an RGB color.
-    private static func chroma(_ rgb: SIMD3<Float>) -> SIMD2<Float> {
-        let cb: Float = 128 - 0.168736 * rgb.x - 0.331264 * rgb.y + 0.5 * rgb.z
-        let cr: Float = 128 + 0.5 * rgb.x - 0.418688 * rgb.y - 0.081312 * rgb.z
-        return SIMD2(cb, cr)
-    }
-
-    private static func target(_ s: VRSettings, side: Int) -> SIMD2<Float> {
-        let index = Int(side == 0 ? s.ballColorL : s.ballColorR)
-        if index >= 0 && index < colors.count { return chroma(colors[index].rgb) }
-        return side == 0 ? SIMD2(s.ballCbL, s.ballCrL) : SIMD2(s.ballCbR, s.ballCrR)
-    }
-
     private func process(image: CVPixelBuffer, capturedAt: Double, intrinsics: simd_float3x3, cameraToWorld: simd_float4x4) {
         guard CVPixelBufferGetPlaneCount(image) >= 2 else { return }
         CVPixelBufferLockBaseAddress(image, .readOnly)
@@ -400,84 +586,53 @@ final class ControllerTracker {
         let cbcr = chromaBase.assumingMemoryBound(to: UInt8.self)
         let lumaRow = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
         let chromaRow = CVPixelBufferGetBytesPerRowOfPlane(image, 1)
-        let chromaW = CVPixelBufferGetWidthOfPlane(image, 1)
-        let chromaH = CVPixelBufferGetHeightOfPlane(image, 1)
 
-        // A color capture: the average of a small square in the middle.
-        lock.lock()
-        let capture = captureSide
-        captureSide = nil
-        let padCount = pads.count
-        lock.unlock()
-        if let side = capture {
-            var sum = SIMD2<Float>(0, 0)
-            var count: Float = 0
-            for y in (chromaH / 2 - 6)...(chromaH / 2 + 6) {
-                for x in (chromaW / 2 - 6)...(chromaW / 2 + 6) {
-                    sum += SIMD2(Float(cbcr[y * chromaRow + x * 2]), Float(cbcr[y * chromaRow + x * 2 + 1]))
-                    count += 1
-                }
-            }
-            let color = sum / count
-            DispatchQueue.main.async {
-                var s = VRSettings.current
-                if side == 0 { s.ballColorL = -1; s.ballCbL = color.x; s.ballCrL = color.y }
-                else { s.ballColorR = -1; s.ballCbR = color.x; s.ballCrR = color.y }
-                s.save()
-            }
-        }
-
-        // Every 2nd chroma sample: one cell per 4 x 4 image pixels.
-        let settings = VRSettings.current
-        let w = chromaW / 2, h = chromaH / 2
-        let tolerance = settings.ballTolerance * settings.ballTolerance
-        let left = ControllerTracker.target(settings, side: 0)
-        let right = ControllerTracker.target(settings, side: 1)
+        // Every 2nd chroma sample: one cell per 4 x 4 image pixels. A light bar is a
+        // strongly colored patch: blue (left) or red (right).
+        let strength = VRSettings.current.lightThreshold
+        let w = CVPixelBufferGetWidthOfPlane(image, 1) / 2, h = CVPixelBufferGetHeightOfPlane(image, 1) / 2
         var mask = [UInt8](repeating: 0, count: w * h)     // bit 0 left color, bit 1 right
         for y in 0..<h {
             let cRow = cbcr + y * 2 * chromaRow
             let yRow = luma + y * 4 * lumaRow
             for x in 0..<w {
-                let brightness = yRow[x * 4]
-                if brightness < 40 || brightness > 250 { continue }
-                let cb = Float(cRow[x * 4]), cr = Float(cRow[x * 4 + 1])
-                var bits: UInt8 = 0
-                let lb = cb - left.x, lr = cr - left.y
-                if lb * lb + lr * lr < tolerance { bits |= 1 }
-                let rb = cb - right.x, rr = cr - right.y
-                if rb * rb + rr * rr < tolerance { bits |= 2 }
-                mask[y * w + x] = bits
+                if yRow[x * 4] < 30 { continue }
+                let cb = Float(cRow[x * 4]) - 128, cr = Float(cRow[x * 4 + 1]) - 128
+                if cb > strength && cr < 20 { mask[y * w + x] = 1 }
+                else if cr > strength && cb < 10 { mask[y * w + x] = 2 }
             }
         }
 
         if previewing { makePreview(mask: mask, w: w, h: h, luma: luma, lumaRow: lumaRow) }
 
-        let mode = Int(settings.ctrlMode)
+        let handDistance = HandTracker.shared.stats().distance
         for side in 0..<2 {
-            // One controller only needs its hand's ball (split uses the right one).
-            if padCount == 1 && side != (mode == 1 ? 0 : 1) { continue }
-            guard let blob = ControllerTracker.largestRound(mask, w: w, h: h, bit: UInt8(1 << side)) else { continue }
+            guard let blob = ControllerTracker.largest(mask, w: w, h: h, bit: UInt8(1 << side)) else { continue }
             let pixel = blob.center * 4
-            let diameter = 2 * (blob.area / Float.pi).squareRoot() * 4
             let fx = intrinsics.columns.0.x, fy = intrinsics.columns.1.y
-            let depth = fx * settings.ballCm / 100 / diameter
-            guard depth > 0.08, depth < 1.5 else { continue }
+            // The bar is thin and seen at an angle, so its size says little about
+            // the distance: use the hand's if it is seen, else about 5 cm across.
+            let depth = handDistance[side] ?? min(max(fx * 0.05 / max(blob.length * 4, 1), 0.15), 0.8)
             let c = SIMD4<Float>((pixel.x - intrinsics.columns.2.x) / fx * depth,
                                  -(pixel.y - intrinsics.columns.2.y) / fy * depth, -depth, 1)
             let p = cameraToWorld * c
-            let smoothing = min(max(settings.handSmoothing, 0), 1)
             lock.lock()
-            balls[side].filter.update(SIMD3(p.x, p.y, p.z), at: capturedAt, minCutoff: 4 * pow(0.1, smoothing), beta: 8)
-            balls[side].time = capturedAt
-            balls[side].depth = depth
+            let position = SIMD3(p.x, p.y, p.z)
+            if capturedAt - lights[side].time < 0.2 {
+                lights[side].position += (position - lights[side].position) * 0.5
+            } else {
+                lights[side].position = position
+            }
+            lights[side].time = capturedAt
             lock.unlock()
         }
     }
 
-    /// The largest connected patch of a color that is roughly as round as a ball.
-    private static func largestRound(_ mask: [UInt8], w: Int, h: Int, bit: UInt8) -> (center: SIMD2<Float>, area: Float)? {
+    /// The largest connected patch of a color: its middle and longer side, in cells.
+    private static func largest(_ mask: [UInt8], w: Int, h: Int, bit: UInt8) -> (center: SIMD2<Float>, length: Float)? {
         var visited = [Bool](repeating: false, count: mask.count)
-        var best: (center: SIMD2<Float>, area: Float)? = nil
+        var best: (center: SIMD2<Float>, length: Float)? = nil
+        var bestArea = 3                       // smaller patches are noise
         var stack: [Int] = []
         for start in 0..<mask.count {
             if mask[start] & bit == 0 || visited[start] { continue }
@@ -505,17 +660,16 @@ final class ControllerTracker {
                 if y > 0 { visit(i - w) }
                 if y < h - 1 { visit(i + w) }
             }
-            let bw = maxX - minX + 1, bh = maxY - minY + 1
-            let round = area >= 12 && bw * 5 >= bh * 3 && bh * 5 >= bw * 3 && area * 100 >= bw * bh * 55
-            if round && Float(area) > (best?.area ?? 0) {
-                best = (SIMD2(Float(sumX) / Float(area) + 0.5, Float(sumY) / Float(area) + 0.5), Float(area))
+            if area > bestArea && area < 1500 {          // a bigger one is a wall or a screen
+                bestArea = area
+                best = (SIMD2(Float(sumX) / Float(area) + 0.5, Float(sumY) / Float(area) + 0.5),
+                        Float(max(maxX - minX, maxY - minY) + 1))
             }
         }
         return best
     }
 
-    /// A small grayscale picture with the matching pixels painted and a square in
-    /// the middle where colors are captured.
+    /// A small grayscale picture with the light bars and hand points painted.
     private func makePreview(mask: [UInt8], w: Int, h: Int, luma: UnsafeMutablePointer<UInt8>, lumaRow: Int) {
         let pw = w / 2, ph = h / 2
         var rgba = [UInt8](repeating: 255, count: pw * ph * 4)
@@ -524,10 +678,8 @@ final class ControllerTracker {
                 let gray = luma[y * 8 * lumaRow + x * 8]
                 var color: (UInt8, UInt8, UInt8) = (gray, gray, gray)
                 let bits = mask[y * 2 * w + x * 2]
-                if bits & 2 != 0 { color = (30, 255, 60) }
-                else if bits & 1 != 0 { color = (255, 30, 180) }
-                let dx = abs(x - pw / 2), dy = abs(y - ph / 2)
-                if max(dx, dy) == 4 { color = (255, 255, 255) }
+                if bits & 2 != 0 { color = (255, 30, 30) }
+                else if bits & 1 != 0 { color = (40, 80, 255) }
                 let i = (y * pw + x) * 4
                 rgba[i] = color.0
                 rgba[i + 1] = color.1

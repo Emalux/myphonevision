@@ -42,14 +42,11 @@ struct VRSettings {
     var ctrlTracker: Float = 0         // 1: send a paired game controller as a VR controller
     var ctrlMode: Float = 0            // one controller: 0 right hand, 1 left hand, 2 split over both
     var ctrlLevel: Float = 1           // 1: the accelerometer corrects the controller's tilt
-    var ballCm: Float = 4              // diameter of the colored ball on the controller
-    var ballTolerance: Float = 28      // how far from the chosen color still counts
-    var ballColorR: Float = 0          // index into ControllerTracker.colors; -1: captured
-    var ballColorL: Float = 1
-    var ballCbR: Float = 128           // captured chroma (used when the color is -1)
-    var ballCrR: Float = 128
-    var ballCbL: Float = 128
-    var ballCrL: Float = 128
+    var ctrlMethod: Float = 0          // index into ControllerTracker.methods
+    var ctrlFlipX: Float = 0           // 1: that gyro axis is reversed
+    var ctrlFlipY: Float = 0
+    var ctrlFlipZ: Float = 0
+    var lightThreshold: Float = 45     // how strongly colored a light bar must look
 
     var displayHz: Int { highRefresh > 0.5 ? 120 : 60 }
 
@@ -60,11 +57,11 @@ struct VRSettings {
     private static let keys = ["k1", "k2", "ipdMm", "screenToLensMm", "lensYOffsetMm", "fovLimitDeg", "eyeHeightM", "latencyMs", "reprojection", "highRefresh",
                                "prediction", "passthrough", "keyMode", "keyTolerance", "lidarDepth", "occlusion", "handDistanceM", "handTracking",
                                "showHands", "handPredictionMs", "handSmoothing", "handScale", "ctrlTracker", "ctrlMode", "ctrlLevel",
-                               "ballCm", "ballTolerance", "ballColorR", "ballColorL", "ballCbR", "ballCrR", "ballCbL", "ballCrL"]
+                               "ctrlMethod", "ctrlFlipX", "ctrlFlipY", "ctrlFlipZ", "lightThreshold"]
     private static let paths: [WritableKeyPath<VRSettings, Float>] = [\.k1, \.k2, \.ipdMm, \.screenToLensMm, \.lensYOffsetMm, \.fovLimitDeg, \.eyeHeightM, \.latencyMs, \.reprojection, \.highRefresh,
                                                                       \.prediction, \.passthrough, \.keyMode, \.keyTolerance, \.lidarDepth, \.occlusion, \.handDistanceM, \.handTracking,
                                                                       \.showHands, \.handPredictionMs, \.handSmoothing, \.handScale, \.ctrlTracker, \.ctrlMode, \.ctrlLevel,
-                                                                      \.ballCm, \.ballTolerance, \.ballColorR, \.ballColorL, \.ballCbR, \.ballCrR, \.ballCbL, \.ballCrL]
+                                                                      \.ctrlMethod, \.ctrlFlipX, \.ctrlFlipY, \.ctrlFlipZ, \.lightThreshold]
 
     /// Bump when the lens defaults change for new lenses: phones that saved the old
     /// lens settings start from the new defaults once (the other settings are kept).
@@ -374,18 +371,6 @@ struct ExperimentalView: View {
                       range: range, step: step, format: format)
     }
 
-    private func colorPicker(_ title: String, _ path: WritableKeyPath<VRSettings, Float>, side: Int) -> some View {
-        VStack(alignment: .leading) {
-            Picker(title, selection: Binding(get: { Int(vr[keyPath: path]) },
-                                             set: { saved.wrappedValue[keyPath: path] = Float($0) })) {
-                ForEach(ControllerTracker.colors.indices, id: \.self) { Text(ControllerTracker.colors[$0].name).tag($0) }
-                Text("Capturada pela câmera").tag(-1)
-            }
-            Button("Capturar a cor no centro da câmera") { ControllerTracker.shared.captureColor(side: side) }
-                .buttonStyle(.borderless)
-        }
-    }
-
     private func meters(_ d: Float?) -> String {
         guard let d else { return "não vista" }
         return String(format: "%.2f m", d)
@@ -396,7 +381,8 @@ struct ExperimentalView: View {
             testSection
             handsSection
             controllerSection
-            ballSection
+            debugSection
+            cameraSection
         }
         .onAppear {
             ControllerTracker.shared.start()
@@ -430,38 +416,65 @@ struct ExperimentalView: View {
 
     private var controllerSection: some View {
             Section("Rastreador de controle") {
-                toggle("Usar controle como controle de VR", \.ctrlTracker)
-                Picker("Um controle vale como", selection: Binding(get: { Int(vr.ctrlMode) },
-                                                                   set: { saved.wrappedValue.ctrlMode = Float($0) })) {
-                    Text("Mão direita").tag(0)
-                    Text("Mão esquerda").tag(1)
-                    Text("As duas (dividido)").tag(2)
+                toggle("Usar controles como controles de VR", \.ctrlTracker)
+                Picker("Como achar a posição", selection: Binding(get: { Int(vr.ctrlMethod) },
+                                                                 set: { saved.wrappedValue.ctrlMethod = Float($0) })) {
+                    ForEach(ControllerTracker.methods.indices, id: \.self) { Text(ControllerTracker.methods[$0]).tag($0) }
                 }
                 ListItem(title: "Controles pareados", content: "\(controllers.connected)")
-                ListItem(title: "Bolinha esquerda", content: meters(controllers.distance[0]))
-                ListItem(title: "Bolinha direita", content: meters(controllers.distance[1]))
-                Button("Recentralizar controles (aponte para a frente)") {
-                    ControllerTracker.shared.recenter(toForward: false)
+                ListItem(title: "Posição esquerda vem de", content: controllers.source[0])
+                ListItem(title: "Posição direita vem de", content: controllers.source[1])
+                Button("Trocar esquerda e direita") { ControllerTracker.shared.swapSides() }
+                Picker("Se houver só um controle", selection: Binding(get: { Int(vr.ctrlMode) },
+                                                                      set: { saved.wrappedValue.ctrlMode = Float($0) })) {
+                    Text("Mão direita").tag(0)
+                    Text("Mão esquerda").tag(1)
+                    Text("As duas (sem debug)").tag(2)
                 }
-                toggle("Nivelar com o acelerômetro", \.ctrlLevel)
-                Text("Pareie o DualShock 4 em Ajustes → Bluetooth (segure Share + PS). Prenda nele uma bolinha colorida (pingue-pongue serve) onde a câmera veja. Clicar no touchpad recentraliza. Sem a bolinha, a rotação e os botões funcionam e o controle fica parado à sua frente. Funciona com SteamVR através do ALVR.")
+                Text("Controle 1 (o primeiro a conectar, luz azul) é a mão esquerda: analógico esquerdo, L1, L2, seta para baixo = X, seta para cima = Y, Share = menu. Controle 2 (luz vermelha) é a direita: analógico direito, R1, R2, ✕ = A, ○ = B, Options = sistema. Parear: Ajustes → Bluetooth, segurando Share + PS.")
                     .fontWeight(.light)
             }
     }
 
-    private var ballSection: some View {
-            Section("Bolinha") {
-                slider("Diâmetro (cm)", \.ballCm, 2...8, 0.5, "%.1f")
-                slider("Tolerância de cor", \.ballTolerance, 10...60, 2, "%.0f")
-                colorPicker("Cor direita", \.ballColorR, side: 1)
-                colorPicker("Cor esquerda", \.ballColorL, side: 0)
+    private var debugSection: some View {
+            Section("Calibração (a metade que você não segura)") {
+                ListItem(title: "✕  /  seta baixo", content: "apontar para onde olha")
+                ListItem(title: "○  /  seta direita", content: "zerar posição")
+                ListItem(title: "△  /  seta cima", content: "calibrar giroscópio (2 s parado)")
+                ListItem(title: "□  /  seta esquerda", content: "trocar o método")
+                ListItem(title: "analógico livre", content: "mover a mão")
+                ListItem(title: "com R1 / L1", content: "mover para cima e baixo")
+                ListItem(title: "R2 / L2", content: "trocar os controles de lado")
+                ListItem(title: "Options / Share", content: "recentralizar a cabeça")
+                Text("Na frente do / vale o controle 1, depois o controle 2. No modo de teste, os pontinhos acima de cada controle mostram o método: 1 automático, 2 mão, 3 luz, 4 giroscópio.")
+                    .fontWeight(.light)
+                Button("Calibrar giroscópios (deixe parados)") { ControllerTracker.shared.calibrateAll() }
+                Button("Zerar posições") {
+                    ControllerTracker.shared.resetOffset(0)
+                    ControllerTracker.shared.resetOffset(1)
+                }
+                Button("Recentralizar rotação (aponte para a frente)") {
+                    ControllerTracker.shared.recenter(toForward: false)
+                }
+                toggle("Nivelar com o acelerômetro", \.ctrlLevel)
+                toggle("Inverter cima/baixo", \.ctrlFlipX)
+                toggle("Inverter esquerda/direita", \.ctrlFlipY)
+                toggle("Inverter a torção", \.ctrlFlipZ)
+            }
+    }
+
+    private var cameraSection: some View {
+            Section("O que a câmera vê") {
+                ListItem(title: "Luz esquerda", content: controllers.light[0] ? "vista" : "não vista")
+                ListItem(title: "Luz direita", content: controllers.light[1] ? "vista" : "não vista")
+                slider("Exigência de cor da luz", \.lightThreshold, 25...90, 5, "%.0f")
                 if let preview {
                     Image(decorative: preview, scale: 1)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .frame(maxHeight: 220)
                 }
-                Text("Os pontos das mãos aparecem em azul (esquerda) e laranja (direita). Na imagem da câmera, o que conta como bolinha aparece pintado (direita em verde, esquerda em rosa). Só a bolinha deve ficar pintada: se o fundo pintar, baixe a tolerância ou troque de cor. O quadradinho no centro é de onde a cor é capturada.")
+                Text("Pontos azuis e laranja são as mãos. Áreas pintadas de azul ou vermelho são o que conta como luz do controle: se o fundo pintar, aumente a exigência.")
                     .fontWeight(.light)
             }
     }
@@ -470,13 +483,7 @@ struct ExperimentalView: View {
         hands = HandTracker.shared.stats()
         controllers = ControllerTracker.shared.status()
         preview = ControllerTracker.shared.preview()
-        // A captured color is written by the tracker; pick it up.
-        let now = VRSettings.current
-        vr.ballColorR = now.ballColorR
-        vr.ballCbR = now.ballCbR
-        vr.ballCrR = now.ballCrR
-        vr.ballColorL = now.ballColorL
-        vr.ballCbL = now.ballCbL
-        vr.ballCrL = now.ballCrL
+        // The controllers' buttons change the method; pick it up.
+        vr.ctrlMethod = VRSettings.current.ctrlMethod
     }
 }
