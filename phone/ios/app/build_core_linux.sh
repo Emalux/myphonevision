@@ -33,7 +33,8 @@ command -v cbindgen > /dev/null || cargo install --locked cbindgen
 
 mkdir -p "$CACHE"
 LINKER=$CACHE/ios-clang
-printf '#!/bin/sh\nexec "%s" -target arm64-apple-ios17.0 -isysroot "%s" --ld-path="%s" "$@"\n' \
+# -mlinker-version: without it clang assumes an old linker and omits -platform_version.
+printf '#!/bin/sh\nexec "%s" -target arm64-apple-ios17.0 -isysroot "%s" --ld-path="%s" -mlinker-version=1000 "$@"\n' \
     "$CLANG" "$SDK" "$LD64" > "$LINKER"
 chmod +x "$LINKER"
 
