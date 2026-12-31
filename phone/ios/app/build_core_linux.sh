@@ -11,18 +11,22 @@ CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/myphonevision
 DEV=$(xtool xcode status | sed -n 's/^Path: //p')
 SDK=$(ls -d "$DEV"/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk | sort -V | tail -1)
 
-# clang and Apple's-format linker: from the Swift toolchain, else from the system.
+# clang: from the Swift toolchain, else from the system.
 find_tool() {
     local swiftdir
     swiftdir=$(dirname "$(readlink -f "$(command -v swift)")")
     for p in "$swiftdir/$1" "/usr/lib/swift/bin/$1" "$(command -v "$1" || true)"; do
         [ -n "$p" ] && [ -x "$p" ] && { echo "$p"; return; }
     done
-    echo "FALTA: $1 (sudo pacman -S clang lld)" >&2
+    echo "FALTA: $1 (sudo pacman -S clang)" >&2
     exit 1
 }
 CLANG=$(find_tool clang)
-LD64=$(find_tool ld64.lld)
+# The linker must know the new SDK: use the one xtool ships, not the system's.
+xtool darwin-toolchain install
+LD64=${DEV%/xcode/*}/darwin-toolchain/bin/ld64.lld
+[ -x "$LD64" ] || { echo "FALTA: $LD64" >&2; exit 1; }
+"$LD64" --version
 
 export PATH="$HOME/.cargo/bin:$PATH"
 if ! command -v rustup > /dev/null; then
