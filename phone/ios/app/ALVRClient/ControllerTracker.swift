@@ -50,6 +50,8 @@ final class ControllerTracker {
         var rate = SIMD3<Float>(repeating: 0)                  // rad/s, controller axes
         var bias = SIMD3<Float>(repeating: 0)                  // gyro reading when still
         var stillSince = 0.0
+        var mean = SIMD3<Float>(repeating: 0)                  // recent gyro readings, to tell if still
+        var touch = [SIMD2<Float>](repeating: .zero, count: 2) // fingers on the touchpad, zero: none
         var calibrateUntil = 0.0
         var motionTime = 0.0
         var values: [String: Float] = [:]                      // input name -> value
@@ -149,6 +151,12 @@ final class ControllerTracker {
             dualShock.touchpadButton.pressedChangedHandler = { [weak self] _, _, pressed in
                 if pressed { self?.recenter(toForward: false) }
             }
+            dualShock.touchpadPrimary.valueChangedHandler = { [weak self] _, x, y in
+                self?.drag(pad, finger: 0, to: SIMD2(x, y))
+            }
+            dualShock.touchpadSecondary.valueChangedHandler = { [weak self] _, x, y in
+                self?.drag(pad, finger: 1, to: SIMD2(x, y))
+            }
         }
         if let motion = controller.motion {
             if motion.sensorsRequireManualActivation { motion.sensorsActive = true }
@@ -156,6 +164,24 @@ final class ControllerTracker {
                 self?.integrate(motion, into: pad)
             }
         }
+    }
+
+    /// Sliding a finger on the touchpad moves the virtual controller: sideways and
+    /// forward/back with one finger, up and down with two. It stays where it was left.
+    private func drag(_ pad: Pad, finger: Int, to point: SIMD2<Float>) {
+        let mode = Int(VRSettings.current.ctrlMode)
+        lock.lock()
+        defer { lock.unlock() }
+        let old = pad.touch[finger]
+        pad.touch[finger] = point
+        // Zero means no finger; a long jump is another finger, not a slide.
+        if finger != 0 || old == .zero || point == .zero || simd_length(point - old) > 0.8 { return }
+        if pads.count == 1 && mode == 2 { return }
+        let d = (point - old) * Float(0.3)             // the whole pad is about 60 cm
+        let move = pad.touch[1] == .zero ? SIMD3<Float>(d.x, 0, -d.y) : SIMD3<Float>(0, d.y, 0)
+        let side = pad.side
+        offsets[side] = simd_clamp(offsets[side] + move, SIMD3(repeating: -0.8), SIMD3(repeating: 0.8))
+        saveOffset(side)
     }
 
     /// The buttons of the half that isn't held. Controller 1 (left) has them on its
@@ -278,13 +304,18 @@ final class ControllerTracker {
         let calibrating = now < pad.calibrateUntil
         if calibrating {
             pad.bias += (reading - pad.bias) * min(dt * 3, 1)
-        } else if simd_length(reading - pad.bias) < 0.06 && abs(g - 1) < 0.05 {
-            if pad.stillSince == 0 { pad.stillSince = now }
-            if now - pad.stillSince > 1 { pad.bias += (reading - pad.bias) * min(dt * 0.5, 1) }
+        } else if simd_length(reading - pad.mean) > 0.05 || abs(g - 1) > 0.08 {
+            pad.mean = reading                  // moving
+            pad.stillSince = now
         } else {
-            pad.stillSince = 0
+            // Still means the reading doesn't change, however far from zero it is.
+            pad.mean += (reading - pad.mean) * min(dt * 4, 1)
+            if now - pad.stillSince > 1 && simd_length(pad.mean) < 1 {
+                pad.bias += (pad.mean - pad.bias) * min(dt * 2, 1)
+            }
         }
-        let rate = calibrating ? SIMD3<Float>(repeating: 0) : reading - pad.bias
+        var rate = calibrating ? SIMD3<Float>(repeating: 0) : reading - pad.bias
+        if simd_length(rate) < 0.015 { rate = SIMD3<Float>(repeating: 0) }     // noise
         pad.rate = rate
         let speed = simd_length(rate)
         if speed > 1e-4 {
