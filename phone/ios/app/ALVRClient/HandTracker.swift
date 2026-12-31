@@ -413,7 +413,11 @@ final class HandTracker {
         for k in HandTracker.knuckles {
             // A hidden finger is nearly always a bent one: curl it into the palm.
             let forward = simd_length(target[k]) > 1e-5 ? simd_normalize(target[k]) : SIMD3<Float>(0, 0, -1)
-            let curled = [forward * 0.028 + palm * 0.010, forward * 0.018 + palm * 0.032, forward * -0.004 + palm * 0.028]
+            // Written apart so the type checker doesn't time out.
+            var curled = [SIMD3<Float>](repeating: .zero, count: 3)
+            curled[0] = forward * Float(0.028) + palm * Float(0.010)
+            curled[1] = forward * Float(0.018) + palm * Float(0.032)
+            curled[2] = forward * Float(-0.004) + palm * Float(0.028)
             for j in 1...3 where !sure[k + j] { target[k + j] = target[k] + curled[j - 1] }
         }
 
