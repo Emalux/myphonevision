@@ -1,0 +1,65 @@
+name: Compilar IPA (meu runner)
+
+# So disparo manual: num repositorio publico, um runner proprio nunca deve rodar
+# codigo vindo de pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: self-hosted
+    timeout-minutes: 120
+    steps:
+      - name: Conferir se o runner consegue compilar para iOS
+        run: |
+          echo "Sistema: $(uname -s) $(uname -m)"
+          if [ "$(uname -s)" != "Darwin" ]; then
+            echo "::error::Este runner roda $(uname -s). App de iOS so compila em macOS com o Xcode."
+            exit 1
+          fi
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          df -h .
+
+      - uses: actions/checkout@v4
+
+      - name: Escolher o Xcode mais novo
+        run: |
+          # DEVELOPER_DIR em vez de "sudo xcode-select": nao pede senha.
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE/Contents/Developer" xcodebuild -version
+
+      - name: Baixar o Metal Toolchain (so existe no Xcode 26)
+        run: |
+          if xcodebuild -version | head -1 | grep -q 'Xcode 2[6-9]'; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Compilar a biblioteca do ALVR
+        working-directory: phone/ios/app
+        run: ./build_and_repack.sh
+
+      - name: Compilar o app sem assinatura
+        working-directory: phone/ios/app
+        run: |
+          xcodebuild -project ALVRClient.xcodeproj -scheme ALVRClient \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Empacotar o IPA
+        working-directory: phone/ios/app
+        run: |
+          rm -rf Payload ALVRClient.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ALVRClient.app Payload/
+          zip -qry ALVRClient.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALVRClient-ipa-self
+          path: phone/ios/app/ALVRClient.ipa
