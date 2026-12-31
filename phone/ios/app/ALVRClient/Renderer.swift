@@ -1357,7 +1357,7 @@ struct SceneProps {
 }
 
 
-/// The jumpscare's sound (an original synthesized screech, asset "jumpscare_sound") and buzz.
+/// The jumpscare's sound (an original synthesized screech, file "Resources/jumpscare.wav") and buzz.
 /// Drop your own picture into the asset catalog as "jumpscare_custom" to use it instead of the robot face.
 enum Jumpscare {
     static let hasCustomImage = UIImage(named: "jumpscare_custom") != nil
@@ -1368,7 +1368,7 @@ enum Jumpscare {
         DispatchQueue.main.async {
             try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
             try? AVAudioSession.sharedInstance().setActive(true)
-            if let data = NSDataAsset(name: "jumpscare_sound")?.data, let p = try? AVAudioPlayer(data: data) {
+            if let data = Bundle.main.url(forResource: "jumpscare", withExtension: "wav").flatMap({ try? Data(contentsOf: $0) }), let p = try? AVAudioPlayer(data: data) {
                 p.volume = 1.0
                 p.play()
                 player = p
@@ -1380,7 +1380,7 @@ enum Jumpscare {
 
 
 /// A triangle mesh drawn with hardware ray tracing (the Apollo 11 cockpit scan): the
-/// "apollo_mesh" data asset ("MPVM" v1: counts, then x y z u v per vertex, uint32 indices,
+/// "Resources/apollo.bin" file ("MPVM" v1: counts, then x y z u v per vertex, uint32 indices,
 /// one uint8 texture index per triangle) and textures "apollo_tex0"... in the asset catalog.
 final class MeshScene {
     let vertices: MTLBuffer, indices: MTLBuffer, materials: MTLBuffer
@@ -1393,7 +1393,8 @@ final class MeshScene {
     }
 
     static func load(device: MTLDevice, queue: MTLCommandQueue) -> MeshScene? {
-        guard device.supportsRaytracing, let data = NSDataAsset(name: "apollo_mesh")?.data, data.count > 20,
+        guard device.supportsRaytracing, let data = Bundle.main.url(forResource: "apollo", withExtension: "bin").flatMap({ try? Data(contentsOf: $0) }),
+              data.count > 20,
               data.prefix(4) == Data("MPVM".utf8) else { return nil }
         func u32(_ at: Int) -> Int { Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: UInt32.self) }) }
         let nv = u32(8), nt = u32(12), ntex = max(1, u32(16))

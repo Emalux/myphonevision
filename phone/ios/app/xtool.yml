@@ -1,0 +1,3 @@
+# Lets xtool (2.0 beta or newer) build the Xcode project on Linux. See LINUX.md.
+version: 1
+project: ALVRClient.xcodeproj

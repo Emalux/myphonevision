@@ -1,0 +1,62 @@
+name: Compilar IPA (Linux, xtool)
+
+# So disparo manual: num repositorio publico, um runner proprio nunca deve rodar
+# codigo vindo de pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A biblioteca do ALVR (Rust) precisa de ferramentas da Apple para empacotar, entao
+  # e feita num Mac do GitHub. Fica em cache: so demora na primeira vez.
+  alvr-core:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: core
+        with:
+          path: phone/ios/app/ALVRClientCore.xcframework
+          key: alvr-core-${{ hashFiles('phone/ios/app/fetch_alvr.sh', 'phone/ios/app/build_and_repack.sh', 'phone/ios/app/repack_alvr_client.sh') }}
+      - name: Compilar a biblioteca do ALVR
+        if: steps.core.outputs.cache-hit != 'true'
+        working-directory: phone/ios/app
+        run: ./build_and_repack.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALVRClientCore
+          path: phone/ios/app/ALVRClientCore.xcframework
+
+  ipa:
+    needs: alvr-core
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir as ferramentas
+        run: |
+          # O servico do runner nao le o .bashrc: poe o Swift (swiftly) no PATH.
+          for d in "$HOME/.local/share/swiftly/bin" "$HOME/.local/bin" /usr/lib/swift/bin; do
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; export PATH="$d:$PATH"; fi
+          done
+          sh phone/ios/app/linux-check.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: ALVRClientCore
+          path: phone/ios/app/ALVRClientCore.xcframework
+      - name: Compilar com xtool
+        working-directory: phone/ios/app
+        run: xtool dev build --configuration release --ipa --verbose
+      - name: Juntar o IPA
+        working-directory: phone/ios/app
+        run: |
+          IPA=$(find . -name '*.ipa' -newer xtool.yml | head -1)
+          test -n "$IPA" || { echo "::error::o xtool nao gerou um .ipa"; exit 1; }
+          cp "$IPA" "$RUNNER_TEMP/ALVRClient.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALVRClient-ipa-linux
+          path: ${{ runner.temp }}/ALVRClient.ipa

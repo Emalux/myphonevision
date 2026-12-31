@@ -7,8 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DD55000000000000000000B1 /* jumpscare.wav in Resources */ = {isa = PBXBuildFile; fileRef = DD55000000000000000000B2 /* jumpscare.wav */; };
+		DD55000000000000000000A1 /* apollo.bin in Resources */ = {isa = PBXBuildFile; fileRef = DD55000000000000000000A2 /* apollo.bin */; };
 		5A2987952B8BF63B00220A7D /* CMQuaternion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2987942B8BF63B00220A7D /* CMQuaternion.swift */; };
-		5A4229242B8761B600AEE1C2 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 5A4229232B8761B600AEE1C2 /* LaunchScreen.storyboard */; };
 		5A8969682B8D357C00C813EF /* LobbyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A8969672B8D357C00C813EF /* LobbyView.swift */; };
 		5A89696A2B8D3EAA00C813EF /* EventHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A8969692B8D3EAA00C813EF /* EventHandler.swift */; };
 		5A89696C2B8D41C500C813EF /* EventHandlerDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A89696B2B8D41C500C813EF /* EventHandlerDelegate.swift */; };
@@ -43,8 +44,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		DD55000000000000000000B2 /* jumpscare.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = jumpscare.wav; path = Resources/jumpscare.wav; sourceTree = "<group>"; };
+		DD55000000000000000000A2 /* apollo.bin */ = {isa = PBXFileReference; lastKnownFileType = file; name = apollo.bin; path = Resources/apollo.bin; sourceTree = "<group>"; };
 		5A2987942B8BF63B00220A7D /* CMQuaternion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CMQuaternion.swift; sourceTree = "<group>"; };
-		5A4229232B8761B600AEE1C2 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		5A8969672B8D357C00C813EF /* LobbyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LobbyView.swift; sourceTree = "<group>"; };
 		5A8969692B8D3EAA00C813EF /* EventHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventHandler.swift; sourceTree = "<group>"; };
 		5A89696B2B8D41C500C813EF /* EventHandlerDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventHandlerDelegate.swift; sourceTree = "<group>"; };
@@ -137,9 +139,10 @@
 				C5E590392B6379ED00328ED6 /* ShaderTypes.h */,
 				C5E590372B6379ED00328ED6 /* Shaders.metal */,
 				C5E5903D2B6379EE00328ED6 /* Assets.xcassets */,
+				DD55000000000000000000B2 /* jumpscare.wav */,
+				DD55000000000000000000A2 /* apollo.bin */,
 				C5E5903F2B6379EE00328ED6 /* Info.plist */,
 				5AB8A52F2B861F9600C343FE /* ALVRClient.entitlements */,
-				5A4229232B8761B600AEE1C2 /* LaunchScreen.storyboard */,
 				C588CC1F2B6BC7AA00D00DF0 /* ALVRClientCore.xcframework */,
 				C5E5903A2B6379ED00328ED6 /* Preview Content */,
 			);
@@ -222,8 +225,9 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				5A4229242B8761B600AEE1C2 /* LaunchScreen.storyboard in Resources */,
 				C5E5903E2B6379EE00328ED6 /* Assets.xcassets in Resources */,
+				DD55000000000000000000B1 /* jumpscare.wav in Resources */,
+				DD55000000000000000000A1 /* apollo.bin in Resources */,
 				C5E5903C2B6379ED00328ED6 /* Preview Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -393,7 +397,6 @@
 				INFOPLIST_KEY_NSCameraUsageDescription = "I NEED THIS, LOL FOR TRACKING";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "For connecting to ALVR server on local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Used for in game voice chat";
-				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen.storyboard;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationLandscapeRight;
@@ -439,7 +442,6 @@
 				INFOPLIST_KEY_NSCameraUsageDescription = "I NEED THIS, LOL FOR TRACKING";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "For connecting to ALVR server on local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Used for in game voice chat";
-				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen.storyboard;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationLandscapeRight;
