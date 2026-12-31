@@ -46,7 +46,11 @@ final class ControllerTracker {
     private final class Pad {
         let controller: GCController
         var side: Int                                          // 0 left, 1 right
-        var rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)   // controller -> world
+        var rotations = [simd_quatf](repeating: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), count: 2)   // per hand, controller -> world
+        var gyro = [false, false]                              // one controller: hands the gyro turns
+        var clickUsed = [false, false]                         // left/right stick click taken by a combo
+        var clickUntil = [0.0, 0.0]                            // a short click still to be sent
+        var eaten: Set<String> = []                            // combo buttons, hidden until released
         var rate = SIMD3<Float>(repeating: 0)                  // rad/s, controller axes
         var bias = SIMD3<Float>(repeating: 0)                  // gyro reading when still
         var stillSince = 0.0
@@ -63,7 +67,7 @@ final class ControllerTracker {
         /// apart so the accelerometer's levelling doesn't undo it.
         func aimed(_ side: Int) -> simd_quatf {
             let trim = trims[side]
-            return simd_quatf(angle: trim.x, axis: SIMD3(0, 1, 0)) * rotation
+            return simd_quatf(angle: trim.x, axis: SIMD3(0, 1, 0)) * rotations[side]
                 * simd_quatf(angle: trim.y, axis: SIMD3(1, 0, 0)) * simd_quatf(angle: trim.z, axis: SIMD3(0, 0, 1))
         }
         init(_ controller: GCController, side: Int) { self.controller = controller; self.side = side }
@@ -217,6 +221,7 @@ final class ControllerTracker {
                 // The stick click under one thumb leaves the other half for that hand.
                 let lift = (pad.values[side == 0 ? "r3" : "l3"] ?? 0) > 0.5
                 let target = lift ? 1 - side : side
+                if lift { pad.clickUsed[target] = true }
                 let move = lift ? SIMD3<Float>(d.x, d.y, 0) : SIMD3<Float>(d.x, 0, -d.y)
                 offsets[target] = simd_clamp(offsets[target] + move, SIMD3(repeating: -0.8), SIMD3(repeating: 0.8))
                 saveOffset(target)
@@ -289,6 +294,26 @@ final class ControllerTracker {
         if toggled { pad.moving.toggle() }
         if !whole { pad.moving = false }
         let moving = pad.moving
+        if whole {
+            func held(_ x: [String: Float], _ name: String) -> Bool { (x[name] ?? 0) > 0.5 }
+            let clicks = ["l3", "r3"]
+            for i in 0..<2 {
+                if held(v, clicks[i]) && !held(old, clicks[i]) { pad.clickUsed[i] = false }
+                if both(v) { pad.clickUsed[i] = true }
+            }
+            // One stick held + the other thumb's low button: that other hand's gyro.
+            for (click, button, hand) in [(0, "cross", 1), (1, "down", 0)]
+            where held(v, clicks[click]) && held(v, button) && !held(old, button) {
+                pad.gyro[hand].toggle()
+                pad.clickUsed[click] = true
+                pad.eaten.insert(button)
+            }
+            pad.eaten = pad.eaten.filter { held(v, $0) }
+            // A stick clicked and let go on its own reaches the game as a short click.
+            for i in 0..<2 where !held(v, clicks[i]) && held(old, clicks[i]) && !pad.clickUsed[i] && !moving {
+                pad.clickUntil[i] = CACurrentMediaTime() + 0.15
+            }
+        }
         lock.unlock()
         if toggled { showMoving(pad.controller, moving, side: side) }
         if whole { return }
@@ -387,19 +412,23 @@ final class ControllerTracker {
         if simd_length(rate) < 0.015 { rate = SIMD3<Float>(repeating: 0) }     // noise
         pad.rate = rate
         let speed = simd_length(rate)
-        if speed > 1e-4 {
-            pad.rotation = pad.rotation * simd_quatf(angle: speed * dt, axis: rate / speed)
-        }
-        if settings.ctrlLevel > 0.5 && g > 0.85 && g < 1.15 {      // only when not being swung
-            let measured = pad.rotation.act(up / g)
-            let axis = simd_cross(measured, SIMD3<Float>(0, 1, 0))
-            let s = simd_length(axis)
-            if s > 1e-4 {
-                let angle = atan2(s, measured.y) * min(dt * (calibrating ? 4 : 1), 1)
-                pad.rotation = simd_quatf(angle: angle, axis: axis / s) * pad.rotation
+        let split = isSplit(Int(settings.ctrlMode))
+        for side in 0..<2 where !split || pad.gyro[side] {
+            var rotation = pad.rotations[side]
+            if speed > 1e-4 {
+                rotation = rotation * simd_quatf(angle: speed * dt, axis: rate / speed)
             }
+            if settings.ctrlLevel > 0.5 && g > 0.85 && g < 1.15 {      // only when not being swung
+                let measured = rotation.act(up / g)
+                let axis = simd_cross(measured, SIMD3<Float>(0, 1, 0))
+                let n = simd_length(axis)
+                if n > 1e-4 {
+                    let angle = atan2(n, measured.y) * min(dt * (calibrating ? 4 : 1), 1)
+                    rotation = simd_quatf(angle: angle, axis: axis / n) * rotation
+                }
+            }
+            pad.rotations[side] = simd_normalize(rotation)
         }
-        pad.rotation = simd_normalize(pad.rotation)
     }
 
     private static func yaw(_ forward: SIMD3<Float>) -> Float {
@@ -418,8 +447,10 @@ final class ControllerTracker {
         defer { lock.unlock() }
         let target = toForward ? 0 : headYaw()
         for pad in pads {
-            let current = ControllerTracker.yaw(pad.aimed(pad.side).act(SIMD3(0, 0, -1)))
-            pad.rotation = simd_normalize(simd_quatf(angle: target - current, axis: SIMD3(0, 1, 0)) * pad.rotation)
+            for side in 0..<2 {
+                let current = ControllerTracker.yaw(pad.aimed(side).act(SIMD3(0, 0, -1)))
+                pad.rotations[side] = simd_normalize(simd_quatf(angle: target - current, axis: SIMD3(0, 1, 0)) * pad.rotations[side])
+            }
         }
         tracks = [Track(), Track()]
     }
@@ -547,7 +578,8 @@ final class ControllerTracker {
             guard let pad = sides[side] else { continue }
             let (position, seen) = place(side: side, pad: pad, method: method, hand: hands[side], now: now)
             let q = pad.aimed(side)
-            let w = q.act(pad.rate)
+            let turning = !isSplit(mode) || pad.gyro[side]
+            let w = turning ? q.act(pad.rate) : SIMD3<Float>(repeating: 0)
             let v = tracks[side].velocity
             let motion = AlvrDeviceMotion(
                 device_id: ControllerTracker.devices[side],
@@ -621,9 +653,14 @@ final class ControllerTracker {
                 guard let pad = sides[side] else { continue }
                 var values = pad.values
                 let chord = (values["l3"] ?? 0) > 0.5 && (values["r3"] ?? 0) > 0.5
-                if isSplit(mode) && (pad.moving || chord) {
-                    values["l3"] = 0
-                    values["r3"] = 0
+                if isSplit(mode) {
+                    // Stick clicks are sent only when let go without a combo.
+                    let now = CACurrentMediaTime()
+                    if (values["l3"] ?? 0) > 0.5 { values["cross"] = 0 }
+                    if (values["r3"] ?? 0) > 0.5 { values["down"] = 0 }
+                    for name in pad.eaten { values[name] = 0 }
+                    values["l3"] = !chord && now < pad.clickUntil[0] ? 1 : 0
+                    values["r3"] = !chord && now < pad.clickUntil[1] ? 1 : 0
                 }
                 wanted.merge(ControllerTracker.inputs(values, side: side)) { _, new in new }
             }

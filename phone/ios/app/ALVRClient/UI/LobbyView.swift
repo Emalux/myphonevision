@@ -445,6 +445,8 @@ struct ExperimentalView: View {
                 ListItem(title: "Segurando L3 + metade direita", content: "esquerdo sobe/desce")
                 ListItem(title: "Segurando R3 + metade esquerda", content: "direito sobe/desce")
                 ListItem(title: "Clique no touchpad", content: "no modo de mover: zerar; fora: apontar")
+                ListItem(title: "L3 + ✕", content: "liga/desliga o giroscópio do direito")
+                ListItem(title: "R3 + seta baixo", content: "liga/desliga o giroscópio do esquerdo")
             }
     }
 
