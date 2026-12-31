@@ -2,7 +2,7 @@
 # Confere se este Linux consegue compilar o app com o xtool. Ver LINUX.md.
 ok=1
 bad() { echo "FALTA: $1"; ok=0; }
-for c in swift xtool wine zip unzip git; do
+for c in swift xtool wine zip unzip git curl gcc; do
     command -v "$c" >/dev/null 2>&1 || bad "$c"
 done
 if command -v swift >/dev/null 2>&1; then

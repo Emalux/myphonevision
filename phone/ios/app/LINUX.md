@@ -3,14 +3,14 @@
 **Experimental:** usa o `xtool` 2.0 beta, que compila o projeto Xcode no Linux. O app
 ainda precisa ser assinado e instalado com o iloader, como antes.
 
-A biblioteca do ALVR (Rust) continua sendo feita num Mac do GitHub, pelo workflow.
+Tudo roda no Linux, inclusive a biblioteca do ALVR (Rust, `build_core_linux.sh`).
 
 ## Preparar o Arch Linux (uma vez)
 
 Precisa de uns 50 GB livres.
 
 1. Pacotes:
-   `sudo pacman -S --needed wine zip unzip git fuse2 icu krb5 zlib lttng-ust openssl usbmuxd`
+   `sudo pacman -S --needed base-devel wine zip unzip git fuse2 icu krb5 zlib lttng-ust openssl usbmuxd`
 2. **Swift 6.4** ou mais novo: <https://swift.org/install/linux> (ou o pacote `swift-bin` do AUR,
    se a versao for 6.4+). Confira com `swift --version`.
 3. **xtool 2.0 beta** (a versao "latest" ainda e a 1.x, que nao serve):
@@ -43,5 +43,5 @@ para colaboradores de fora.
 
 Actions > **Compilar IPA (Linux, xtool)** > Run workflow > branch `compilador-linux`.
 
-Na mao, dentro desta pasta e com o `ALVRClientCore.xcframework` baixado aqui:
-`xtool dev build -c release --ipa`
+Na mao, dentro desta pasta:
+`./build_core_linux.sh && xtool dev build -c release --ipa`
