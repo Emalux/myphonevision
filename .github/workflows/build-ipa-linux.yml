@@ -27,6 +27,16 @@ jobs:
       - name: Compilar com xtool
         working-directory: phone/ios/app
         run: xtool dev build --configuration release --ipa --verbose
+      # O xtool nao mostra o erro do compilador Metal; compila os shaders direto para ver.
+      - name: Mostrar erros dos shaders
+        if: failure()
+        working-directory: phone/ios/app/ALVRClient
+        run: |
+          C=$HOME/.config/xtool/components
+          SDK=$(ls -d "$C"/xcode/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk | sort -V | tail -1)
+          export WINEPREFIX="$C/metal-toolchain/wine" WINEDEBUG=-all
+          wine "$WINEPREFIX/drive_c/Program Files/Metal Developer Tools/bin/metal.exe" \
+            -c -target air64-apple-ios17.0 -isysroot "Z:$SDK" Shaders.metal -o shaders-test.air 2>&1 | head -60
       - name: Juntar o IPA
         working-directory: phone/ios/app
         run: |
