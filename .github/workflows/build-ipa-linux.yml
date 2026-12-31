@@ -12,7 +12,7 @@ jobs:
   # A biblioteca do ALVR (Rust) precisa de ferramentas da Apple para empacotar, entao
   # e feita num Mac do GitHub. Fica em cache: so demora na primeira vez.
   alvr-core:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
