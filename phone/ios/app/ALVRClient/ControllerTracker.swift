@@ -55,6 +55,14 @@ final class ControllerTracker {
         var calibrateUntil = 0.0
         var motionTime = 0.0
         var values: [String: Float] = [:]                      // input name -> value
+        var trim = SIMD3<Float>(repeating: 0)                  // yaw, pitch, roll set on the touchpad
+
+        /// The rotation sent: the gyro's, turned by what was set on the touchpad. Kept
+        /// apart so the accelerometer's levelling doesn't undo it.
+        var aimed: simd_quatf {
+            return simd_quatf(angle: trim.x, axis: SIMD3(0, 1, 0)) * rotation
+                * simd_quatf(angle: trim.y, axis: SIMD3(1, 0, 0)) * simd_quatf(angle: trim.z, axis: SIMD3(0, 0, 1))
+        }
         init(_ controller: GCController, side: Int) { self.controller = controller; self.side = side }
     }
 
@@ -166,8 +174,8 @@ final class ControllerTracker {
         }
     }
 
-    /// Sliding a finger on the touchpad moves the virtual controller: sideways and
-    /// forward/back with one finger, up and down with two. It stays where it was left.
+    /// Sliding a finger on the touchpad turns the virtual controller: left/right and
+    /// up/down with one finger, sideways with two to twist it. It stays as it was left.
     private func drag(_ pad: Pad, finger: Int, to point: SIMD2<Float>) {
         let mode = Int(VRSettings.current.ctrlMode)
         lock.lock()
@@ -177,21 +185,23 @@ final class ControllerTracker {
         // Zero means no finger; a long jump is another finger, not a slide.
         if finger != 0 || old == .zero || point == .zero || simd_length(point - old) > 0.8 { return }
         if pads.count == 1 && mode == 2 { return }
-        let d = (point - old) * Float(0.3)             // the whole pad is about 60 cm
-        let move = pad.touch[1] == .zero ? SIMD3<Float>(d.x, 0, -d.y) : SIMD3<Float>(0, d.y, 0)
-        let side = pad.side
-        offsets[side] = simd_clamp(offsets[side] + move, SIMD3(repeating: -0.8), SIMD3(repeating: 0.8))
-        saveOffset(side)
+        let d = (point - old) * (Float.pi / 2)         // across the whole pad: half a turn
+        if pad.touch[1] == .zero {
+            pad.trim.x -= d.x
+            pad.trim.y = min(max(pad.trim.y + d.y, -2), 2)
+        } else {
+            pad.trim.z -= d.x
+        }
     }
 
     /// The buttons of the half that isn't held. Controller 1 (left) has them on its
     /// right half, controller 2 on its left half.
     private static func debugNames(_ side: Int) -> (recenter: String, reset: String, calibrate: String, method: String,
-                                                    stickX: String, stickY: String, height: String, swap: String, head: String) {
+                                                    stickX: String, stickY: String, depth: String, swap: String, head: String) {
         if side == 0 {
-            return ("cross", "circle", "triangle", "square", "rx", "ry", "r1", "r2", "options")
+            return ("cross", "circle", "triangle", "square", "rx", "ry", "r3", "r2", "options")
         }
-        return ("down", "right", "up", "left", "lx", "ly", "l1", "l2", "share")
+        return ("down", "right", "up", "left", "lx", "ly", "l3", "l2", "share")
     }
 
     private func read(_ g: GCExtendedGamepad, into pad: Pad) {
@@ -263,6 +273,7 @@ final class ControllerTracker {
         lock.lock()
         offsets[side] = SIMD3(repeating: 0)
         tracks[side] = Track()
+        for pad in pads where pad.side == side { pad.trim = .zero }
         saveOffset(side)
         lock.unlock()
     }
@@ -349,7 +360,7 @@ final class ControllerTracker {
         defer { lock.unlock() }
         let target = toForward ? 0 : headYaw()
         for pad in pads {
-            let current = ControllerTracker.yaw(pad.rotation.act(SIMD3(0, 0, -1)))
+            let current = ControllerTracker.yaw(pad.aimed.act(SIMD3(0, 0, -1)))
             pad.rotation = simd_normalize(simd_quatf(angle: target - current, axis: SIMD3(0, 1, 0)) * pad.rotation)
         }
         tracks = [Track(), Track()]
@@ -389,7 +400,7 @@ final class ControllerTracker {
     /// Update and return one side's position. Call with the lock held.
     private func place(side: Int, pad: Pad, method: Int, hand: SIMD3<Float>?, now: Double) -> (SIMD3<Float>, Bool) {
         var track = tracks[side]
-        let arm = armPosition(side: side, rotation: pad.rotation)
+        let arm = armPosition(side: side, rotation: pad.aimed)
         var camera: SIMD3<Float>?
         var source = "giroscópio"
         if method == 0 || method == 1, let hand {
@@ -419,7 +430,8 @@ final class ControllerTracker {
             source = "última posição"
         }
 
-        // Stick of the unheld half: move it by hand (with the shoulder button: up and down).
+        // Stick of the unheld half: move it sideways and up/down (held clicked:
+        // sideways and forward/back).
         let names = ControllerTracker.debugNames(side)
         let split = pads.count == 1 && Int(VRSettings.current.ctrlMode) == 2
         if !split {
@@ -427,8 +439,8 @@ final class ControllerTracker {
             if abs(x) < 0.15 { x = 0 }
             if abs(y) < 0.15 { y = 0 }
             if x != 0 || y != 0 {
-                let up = (pad.values[names.height] ?? 0) > 0.5
-                offsets[side] += SIMD3(x, up ? y : 0, up ? 0 : -y) * (0.4 * dt)
+                let depth = (pad.values[names.depth] ?? 0) > 0.5
+                offsets[side] += SIMD3(x, depth ? 0 : y, depth ? -y : 0) * (0.4 * dt)
                 offsets[side] = simd_clamp(offsets[side], SIMD3(repeating: -0.8), SIMD3(repeating: 0.8))
                 saveOffset(side)
             }
@@ -476,7 +488,7 @@ final class ControllerTracker {
         for side in 0..<2 {
             guard let pad = sides[side] else { continue }
             let (position, seen) = place(side: side, pad: pad, method: method, hand: hands[side], now: now)
-            let q = pad.rotation
+            let q = pad.aimed
             let w = q.act(pad.rate)
             let v = tracks[side].velocity
             let motion = AlvrDeviceMotion(
