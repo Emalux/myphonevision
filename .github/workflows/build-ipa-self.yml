@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: self-hosted
+    runs-on: [self-hosted, macOS]
     timeout-minutes: 120
     steps:
       - name: Conferir se o runner consegue compilar para iOS
